@@ -1,8 +1,13 @@
 diff --git a/src/functions.sh b/src/functions.sh
-index 43d5d5c..13c8457 100644
+index 43d5d5c..a763285 100644
 --- a/src/functions.sh
 +++ b/src/functions.sh
-@@ -282,13 +282,35 @@ create_ifb() {
+@@ -278,17 +278,40 @@ create_new_ifb_for_if() {
+ 
+ 
+ # TODO: report failures
++# $2, optional: the queue mode to use instead of IFB_MQ_QUEUES_MODE
+ create_ifb() {
      local name
      local args
      local num_procs
@@ -15,7 +20,7 @@ index 43d5d5c..13c8457 100644
  
      if [ "$USE_MQ" -eq "1" ] && [ "$num_procs" -gt 1 ]; then
 -        args="numtxqueues $num_procs"
-+        queue_mode="${IFB_MQ_QUEUES_MODE:-half}"
++        queue_mode="${2:-${IFB_MQ_QUEUES_MODE:-half}}"
 +
 +        case "$queue_mode" in
 +            1|single)
@@ -39,6 +44,28 @@ index 43d5d5c..13c8457 100644
      fi
      $IP link add name $name $args type ifb
  }
+@@ -330,6 +353,7 @@ verify_qdisc() {
+     local IFB_MTU
+     local found
+     local randnum
++    local queue_mode
+     qdisc=$1
+     supported="$2"
+     randnum=$(tr -cd 0-9a-f < /dev/urandom 2>/dev/null | head -c 5)
+@@ -345,7 +369,12 @@ verify_qdisc() {
+         done
+         [ "$found" -eq "1" ] || return 1
+     fi
+-    create_ifb $ifb || return 1
++    # cake_mq refuses a single-queue device: test it on a multiqueue IFB,
++    # whatever IFB_MQ_QUEUES_MODE gives the ingress IFB, or select_cake
++    # falls back to cake for the egress interface as well
++    queue_mode=
++    [ "$qdisc" = "cake_mq" ] && queue_mode=all
++    create_ifb $ifb $queue_mode || return 1
+ 
+ 
+     case $qdisc in
 diff --git a/src/run-openwrt.sh b/src/run-openwrt.sh
 index d735a2f..aa25ae7 100644
 --- a/src/run-openwrt.sh
