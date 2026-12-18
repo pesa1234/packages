@@ -1,0 +1,100 @@
+From 70252678ad6ada908f0b897bae57f5340e3b16ab Mon Sep 17 00:00:00 2001
+From: Andrea Pesaresi <andreapesaresi82@gmail.com>
+Date: Thu, 17 Dec 2026 23:52:59 +0100
+Subject: [PATCH 2/4] measurement: tell beacon reports from link measurement
+ reports
+
+A station's Link Measurement Report on its node and its Beacon report on
+the same node fill the same measurement, and need not be read the same
+way: stations have been seen to send the standard RCPI in the former and
+255 + dBm in the latter. Record which report a measurement comes from,
+and show it in connected_clients.
+
+Signed-off-by: Andrea Pesaresi <andreapesaresi82@gmail.com>
+---
+ local_node.c  | 4 ++--
+ measurement.c | 4 +++-
+ ubus.c        | 2 ++
+ usteer.h      | 5 ++++-
+ 4 files changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/local_node.c b/local_node.c
+index d90e4a5..4ee95c7 100644
+--- a/local_node.c
++++ b/local_node.c
+@@ -235,7 +235,7 @@ usteer_local_node_handle_beacon_report(struct usteer_local_node *ln, struct blob
+ 	usteer_measurement_report_add(sta, node,
+ 				      (uint8_t)blobmsg_get_u16(tb[BR_RCPI]),
+ 				      (uint8_t)blobmsg_get_u16(tb[BR_RSNI]),
+-				      current_time);
++				      current_time, true);
+ 	return 0;
+ }
+ 
+@@ -272,7 +272,7 @@ usteer_local_node_handle_link_measurement_report(struct usteer_local_node *ln, s
+ 	usteer_measurement_report_add(sta, &ln->node,
+ 				      (uint8_t)blobmsg_get_u16(tb[LMR_RCPI]),
+ 				      (uint8_t)blobmsg_get_u16(tb[LMR_RSNI]),
+-				      current_time);
++				      current_time, false);
+ 	return 0;
+ }
+ 
+diff --git a/measurement.c b/measurement.c
+index 333a6be..05a498e 100644
+--- a/measurement.c
++++ b/measurement.c
+@@ -89,7 +89,8 @@ usteer_measurement_report_get(struct sta *sta, struct usteer_node *node, bool cr
+ 
+ struct usteer_measurement_report *
+ usteer_measurement_report_add(struct sta *sta, struct usteer_node *node,
+-			      uint8_t rcpi, uint8_t rsni, uint64_t timestamp)
++			      uint8_t rcpi, uint8_t rsni, uint64_t timestamp,
++			      bool beacon)
+ {
+ 	struct usteer_measurement_report *mr = usteer_measurement_report_get(sta, node, true);
+ 
+@@ -99,6 +100,7 @@ usteer_measurement_report_add(struct sta *sta, struct usteer_node *node,
+ 	mr->timestamp = timestamp;
+ 	mr->rsni = rsni;
+ 	mr->rcpi = rcpi;
++	mr->beacon = beacon;
+ 
+ 	/* Reset timeout */
+ 	usteer_timeout_set(&tq, &mr->timeout, config.measurement_report_timeout);
+diff --git a/ubus.c b/ubus.c
+index d801925..4ccf715 100644
+--- a/ubus.c
++++ b/ubus.c
+@@ -468,6 +468,8 @@ usteer_ubus_get_connected_clients(struct ubus_context *ctx, struct ubus_object *
+ 				blobmsg_add_u32(&b, "rsni", mr->rsni);
+ 				blobmsg_add_u32(&b, "rssi", usteer_measurement_get_rssi(mr));
+ 				blobmsg_add_u64(&b, "age", current_time - mr->timestamp);
++				blobmsg_add_string(&b, "source", mr->beacon ?
++						   "beacon-report" : "link-measurement");
+ 				blobmsg_close_table(&b, t);
+ 			}
+ 			blobmsg_close_array(&b, a);
+diff --git a/usteer.h b/usteer.h
+index a7e581f..fa78bc0 100644
+--- a/usteer.h
++++ b/usteer.h
+@@ -320,6 +320,9 @@ struct usteer_measurement_report {
+ 
+ 	uint8_t rcpi;
+ 	uint8_t rsni;
++
++	/* From a Beacon report, not a Link Measurement Report */
++	bool beacon;
+ };
+ 
+ extern struct ubus_context *ubus_ctx;
+@@ -422,7 +425,7 @@ void usteer_measurement_report_sta_cleanup(struct sta *sta);
+ void usteer_measurement_report_del(struct usteer_measurement_report *mr);
+ 
+ struct usteer_measurement_report *
+-usteer_measurement_report_add(struct sta *sta, struct usteer_node *node, uint8_t rcpi, uint8_t rsni, uint64_t timestamp);
++usteer_measurement_report_add(struct sta *sta, struct usteer_node *node, uint8_t rcpi, uint8_t rsni, uint64_t timestamp, bool beacon);
+ 
+ 
+ int usteer_ubus_trigger_link_measurement(struct sta_info *si);
