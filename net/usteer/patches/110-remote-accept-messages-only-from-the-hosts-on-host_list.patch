@@ -1,4 +1,4 @@
-From 884be61a1da8021f0272f17752242f228b32fcd0 Mon Sep 17 00:00:00 2001
+From bd60dfa324299ddd25b53acbd45c56f944e26fd6 Mon Sep 17 00:00:00 2001
 From: Andrea Pesaresi <andreapesaresi82@gmail.com>
 Date: Fri, 18 Dec 2026 00:02:22 +0100
 Subject: [PATCH 110/113] remote: accept messages only from the hosts on

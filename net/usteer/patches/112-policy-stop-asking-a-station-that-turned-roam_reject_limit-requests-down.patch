@@ -1,4 +1,4 @@
-From 263aa589d77b40666cb9cc1988cbf7e9511a3130 Mon Sep 17 00:00:00 2001
+From 8c831fb7cac12b255c18ff1c448fd0a91b620e74 Mon Sep 17 00:00:00 2001
 From: Andrea Pesaresi <andreapesaresi82@gmail.com>
 Date: Sat, 19 Dec 2026 17:25:05 +0100
 Subject: [PATCH 112/113] policy: stop asking a station that turned
@@ -70,10 +70,10 @@ index f7220ea..404cc32 100755
  		band_steering_interval band_steering_min_snr band_steering_signal_threshold \
  		load_kick_threshold load_kick_delay load_kick_min_clients \
 diff --git a/policy.c b/policy.c
-index 64a7769..7532748 100644
+index 90e14cb..333f12e 100644
 --- a/policy.c
 +++ b/policy.c
-@@ -520,6 +520,8 @@ usteer_roam_trigger_sm(struct usteer_local_node *ln, struct sta_info *si)
+@@ -519,6 +519,8 @@ usteer_roam_trigger_sm(struct usteer_local_node *ln, struct sta_info *si)
  		if (!si->roam_transition_start)
  			si->roam_transition_start = current_time;
  		si->roam_transition_request_validity_end = current_time + 10000;
@@ -82,7 +82,7 @@ index 64a7769..7532748 100644
  		validity_period = 10000 / usteer_local_node_get_beacon_interval(ln); /* ~ 10 seconds */
  		if (si->sta->aggressiveness >= 2) {
  			if (!si->kick_time)
-@@ -778,6 +780,39 @@ usteer_local_node_band_return(struct usteer_local_node *ln, struct sta_info *si)
+@@ -777,6 +779,39 @@ usteer_local_node_band_return(struct usteer_local_node *ln, struct sta_info *si)
  	usteer_ubus_trigger_client_scan(si);
  }
  
@@ -122,7 +122,7 @@ index 64a7769..7532748 100644
  static void
  usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
  {
-@@ -807,6 +842,11 @@ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
+@@ -806,6 +841,11 @@ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
  			continue;
  		}
  

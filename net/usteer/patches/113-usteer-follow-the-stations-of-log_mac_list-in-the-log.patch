@@ -1,4 +1,4 @@
-From 2e954e25ceae6d2f2c48632d855a158c7dbdd350 Mon Sep 17 00:00:00 2001
+From 7fd316526b6c713af342b912da2552b520466c5e Mon Sep 17 00:00:00 2001
 From: Andrea Pesaresi <andreapesaresi82@gmail.com>
 Date: Sat, 19 Dec 2026 17:26:01 +0100
 Subject: [PATCH 113/113] usteer: follow the stations of log_mac_list in the
@@ -331,7 +331,7 @@ index 404cc32..a29412a 100755
  
  	for opt in \
 diff --git a/policy.c b/policy.c
-index 7532748..a311df4 100644
+index 333f12e..b307c4c 100644
 --- a/policy.c
 +++ b/policy.c
 @@ -262,6 +262,21 @@ is_more_kickable(struct sta_info *si_cur, struct sta_info *si_new)
@@ -368,7 +368,7 @@ index 7532748..a311df4 100644
  	si->roam_event = current_time;
  
  	if (si->roam_state == state) {
-@@ -546,46 +566,53 @@ usteer_roam_trigger_sm(struct usteer_local_node *ln, struct sta_info *si)
+@@ -545,46 +565,53 @@ usteer_roam_trigger_sm(struct usteer_local_node *ln, struct sta_info *si)
  	return false;
  }
  
@@ -434,7 +434,7 @@ index 7532748..a311df4 100644
  }
  
  bool usteer_policy_can_perform_roam(struct sta_info *si)
-@@ -813,6 +840,135 @@ usteer_roam_rejected_enough(struct sta_info *si)
+@@ -812,6 +839,135 @@ usteer_roam_rejected_enough(struct sta_info *si)
  	return si->roam_rejects >= config.roam_reject_limit;
  }
  
@@ -570,7 +570,7 @@ index 7532748..a311df4 100644
  static void
  usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
  {
-@@ -831,6 +987,8 @@ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
+@@ -830,6 +986,8 @@ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
  	min_signal = usteer_snr_to_signal(&ln->node, min_signal);
  
  	list_for_each_entry(si, &ln->node.sta_info, node_list) {

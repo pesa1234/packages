@@ -1,4 +1,4 @@
-From 904e356b7744d340676ec74bd5c6d3f087f46ba6 Mon Sep 17 00:00:00 2001
+From 374ee6f925331a0b73a1a5a49a991f72b3a29717 Mon Sep 17 00:00:00 2001
 From: Andrea Pesaresi <andreapesaresi82@gmail.com>
 Date: Sat, 19 Dec 2026 17:14:24 +0100
 Subject: [PATCH 108/113] policy: name every node to a station whose signal
@@ -102,10 +102,10 @@ index 5c99bec..52737eb 100755
  		band_steering_interval band_steering_min_snr band_steering_signal_threshold \
  		load_kick_threshold load_kick_delay load_kick_min_clients \
 diff --git a/policy.c b/policy.c
-index dd81329..78080eb 100644
+index 85306d3..36e3f95 100644
 --- a/policy.c
 +++ b/policy.c
-@@ -544,7 +544,8 @@ usteer_roam_trigger_sm(struct usteer_local_node *ln, struct sta_info *si)
+@@ -543,7 +543,8 @@ usteer_roam_trigger_sm(struct usteer_local_node *ln, struct sta_info *si)
  	return false;
  }
  
@@ -115,7 +115,7 @@ index dd81329..78080eb 100644
  {
  	/* Only trigger for connected STAs */
  	if (si->connected != STA_CONNECTED)
-@@ -578,13 +579,18 @@ bool usteer_policy_can_perform_roam(struct sta_info *si)
+@@ -577,13 +578,18 @@ bool usteer_policy_can_perform_roam(struct sta_info *si)
  	if (current_time - si->roam_kick < config.roam_trigger_interval)
  		return false;
  
@@ -136,7 +136,7 @@ index dd81329..78080eb 100644
  static bool
  usteer_local_node_roam_sm_active(struct sta_info *si, int min_signal)
  {
-@@ -598,11 +604,74 @@ usteer_local_node_roam_sm_active(struct sta_info *si, int min_signal)
+@@ -597,11 +603,74 @@ usteer_local_node_roam_sm_active(struct sta_info *si, int min_signal)
  	return true;
  }
  
@@ -211,7 +211,7 @@ index dd81329..78080eb 100644
  
  	if (config.roam_scan_snr)
  		min_signal = config.roam_scan_snr;
-@@ -615,6 +684,11 @@ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
+@@ -614,6 +683,11 @@ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
  	min_signal = usteer_snr_to_signal(&ln->node, min_signal);
  
  	list_for_each_entry(si, &ln->node.sta_info, node_list) {
