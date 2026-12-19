@@ -1,0 +1,326 @@
+From cf0a44a4a1d8d7c072133aa69f12590d042117e0 Mon Sep 17 00:00:00 2001
+From: Andrea Pesaresi <andreapesaresi82@gmail.com>
+Date: Sat, 19 Dec 2026 12:32:28 +0100
+Subject: [PATCH 110/112] policy: leave alone a station that has moved to
+ another node
+
+A station that roams with FT to another host leaves its entry in hostapd
+behind: nothing tells the host it left, and the entry stays until
+ap_max_inactivity runs out, five minutes by default. Meanwhile usteer
+there takes it for a connected station with a frozen signal: one got a
+Beacon request every 5 s for five minutes from the host it had left, and
+a BSS transition request for a fall a second after it left, since the
+frozen signal had been falling when it went.
+
+With the new option roam_moved_inactive (ms, 0 disables, the default), a
+station connected here has moved when another node reports it connected
+since a later time, or when it has sent nothing here for
+roam_moved_inactive while another node reports it connected and has
+heard it since. It then gets no Beacon, BSS transition or Link
+Measurement request here.
+
+Silence alone is no proof: a phone with its screen off sends nothing for
+seconds, while the host it left minutes before may still list it. Hosts
+now tell each other how long a connected station has sent nothing, in a
+new optional attribute of the station in their messages. A host that
+does not know the attribute skips it; a station connected to such a host
+counts as moved only by the time it connected.
+
+A remote node does not tell when a station connected to it: take the
+time this host learnt it, and none for a station connected there already
+when this host first heard of it, so that a restart does not make every
+station look moved.
+
+Signed-off-by: Andrea Pesaresi <andreapesaresi82@gmail.com>
+---
+ local_node.c                           |  2 +-
+ main.c                                 |  1 +
+ nl80211.c                              |  5 +++
+ openwrt/usteer/files/etc/config/usteer |  7 ++++
+ openwrt/usteer/files/etc/init.d/usteer |  2 +-
+ parse.c                                |  3 ++
+ policy.c                               | 46 +++++++++++++++++++++++++-
+ remote.c                               |  8 +++++
+ remote.h                               |  4 +++
+ sta.c                                  |  3 ++
+ ubus.c                                 |  1 +
+ usteer.h                               | 13 ++++++++
+ 12 files changed, 92 insertions(+), 3 deletions(-)
+
+diff --git a/local_node.c b/local_node.c
+index 713a518..e404f4f 100644
+--- a/local_node.c
++++ b/local_node.c
+@@ -764,7 +764,7 @@ usteer_local_node_request_link_measurement(struct usteer_local_node *ln)
+ 		return;
+ 
+ 	list_for_each_entry(si, &node->sta_info, node_list) {
+-		if (si->connected != STA_CONNECTED)
++		if (si->connected != STA_CONNECTED || si->roam_moved)
+ 			continue;
+ 
+ 		usteer_ubus_trigger_link_measurement(si);
+diff --git a/main.c b/main.c
+index 3a91cd6..be4cd03 100644
+--- a/main.c
++++ b/main.c
+@@ -120,6 +120,7 @@ void usteer_init_defaults(void)
+ 	config.roam_drop_repeat_snr = 0;
+ 	config.band_return_snr = 0;
+ 	config.band_return_interval = 60 * 1000;
++	config.roam_moved_inactive = 0;
+ 
+ 	config.min_snr_kick_delay = 5 * 1000;
+ 
+diff --git a/nl80211.c b/nl80211.c
+index 7eb58a7..bcdadfd 100644
+--- a/nl80211.c
++++ b/nl80211.c
+@@ -373,6 +373,11 @@ static void nl80211_update_sta(struct usteer_node *node, struct sta_info *si)
+ 	if (tb_sta[NL80211_STA_INFO_CONNECTED_TIME])
+ 		si->connected_since = current_time - (nla_get_u32(tb_sta[NL80211_STA_INFO_CONNECTED_TIME]) * 1000);
+ 
++	if (tb_sta[NL80211_STA_INFO_INACTIVE_TIME]) {
++		si->inactive_time = nla_get_u32(tb_sta[NL80211_STA_INFO_INACTIVE_TIME]);
++		si->last_heard = current_time - si->inactive_time;
++	}
++
+ 	usteer_sta_info_update(si, signal, true);
+ 
+ 	if (si->sta->logged)
+diff --git a/openwrt/usteer/files/etc/config/usteer b/openwrt/usteer/files/etc/config/usteer
+index c0dbc4a..1f2de0a 100644
+--- a/openwrt/usteer/files/etc/config/usteer
++++ b/openwrt/usteer/files/etc/config/usteer
+@@ -144,6 +144,13 @@ config usteer
+ 	# band_return_snr, and so between two such transition requests
+ 	#option band_return_interval 60000
+ 
++	# A client connected here that another node reports connected since a
++	# later time, or that has sent nothing here for this long (ms) while
++	# another node reports it connected and has heard it since, has moved
++	# there: it gets no more beacon or BSS transition requests here
++	# (0 disables)
++	#option roam_moved_inactive 0
++
+ 	# Timeout (ms) for client roam requests. usteer will kick the client after this times out.
+ 	#option roam_kick_delay 10000
+ 
+diff --git a/openwrt/usteer/files/etc/init.d/usteer b/openwrt/usteer/files/etc/init.d/usteer
+index ec92c78..466e253 100755
+--- a/openwrt/usteer/files/etc/init.d/usteer
++++ b/openwrt/usteer/files/etc/init.d/usteer
+@@ -88,7 +88,7 @@ uci_usteer() {
+ 		roam_kick_delay roam_scan_tries roam_scan_timeout \
+ 		roam_scan_snr roam_scan_interval roam_trigger_snr roam_trigger_interval \
+ 		roam_drop_threshold roam_drop_interval roam_drop_repeat_snr \
+-		band_return_snr band_return_interval \
++		band_return_snr band_return_interval roam_moved_inactive \
+ 		link_measurement_interval \
+ 		band_steering_interval band_steering_min_snr band_steering_signal_threshold \
+ 		load_kick_threshold load_kick_delay load_kick_min_clients \
+diff --git a/parse.c b/parse.c
+index 1ad04a4..41a25c0 100644
+--- a/parse.c
++++ b/parse.c
+@@ -171,6 +171,7 @@ bool parse_apmsg_sta(struct apmsg_sta *msg, struct blob_attr *data)
+ 		[APMSG_STA_TIMEOUT] = { .type = BLOB_ATTR_INT32 },
+ 		[APMSG_STA_CONNECTED] = { .type = BLOB_ATTR_INT8 },
+ 		[APMSG_STA_LAST_CONNECTED] = { .type = BLOB_ATTR_INT32 },
++		[APMSG_STA_INACTIVE] = { .type = BLOB_ATTR_INT32 },
+ 	};
+ 	struct blob_attr *tb[__APMSG_STA_MAX];
+ 
+@@ -194,6 +195,8 @@ bool parse_apmsg_sta(struct apmsg_sta *msg, struct blob_attr *data)
+ 	msg->timeout = blob_get_int32(tb[APMSG_STA_TIMEOUT]);
+ 	msg->connected = blob_get_int8(tb[APMSG_STA_CONNECTED]);
+ 	msg->last_connected = blob_get_int32(tb[APMSG_STA_LAST_CONNECTED]);
++	msg->inactive = tb[APMSG_STA_INACTIVE] ?
++			blob_get_int32(tb[APMSG_STA_INACTIVE]) : -1;
+ 
+ 	return true;
+ }
+diff --git a/policy.c b/policy.c
+index bdca414..8d7be02 100644
+--- a/policy.c
++++ b/policy.c
+@@ -855,6 +855,38 @@ usteer_local_node_band_return(struct usteer_local_node *ln, struct sta_info *si)
+ 	usteer_ubus_trigger_client_scan(si);
+ }
+ 
++/* A station connected here that another node reports connected since a
++ * later time, or that has sent nothing here for roam_moved_inactive while
++ * another node reports it connected and has heard it since, has moved
++ * there. A station that roams with FT to another host leaves nothing
++ * behind but its entry in hostapd, until ap_max_inactivity runs out, five
++ * minutes by default: one got a Beacon request every 5 s for five minutes
++ * from the host it had left, and a BSS transition request a second after
++ * it left. Silence alone is no proof: a phone with its screen off sends
++ * nothing for seconds, while the host it left still lists it. */
++static struct sta_info *
++usteer_roam_moved_to(struct sta_info *si)
++{
++	struct sta_info *other;
++
++	if (!config.roam_moved_inactive || si->connected != STA_CONNECTED)
++		return NULL;
++
++	list_for_each_entry(other, &si->sta->nodes, list) {
++		if (other == si || other->connected != STA_CONNECTED)
++			continue;
++
++		if (other->connected_since > si->connected_since)
++			return other;
++
++		if (si->inactive_time >= config.roam_moved_inactive &&
++		    other->last_heard > si->last_heard)
++			return other;
++	}
++
++	return NULL;
++}
++
+ static uint32_t
+ usteer_roam_hash(uint32_t hash, uint64_t val)
+ {
+@@ -975,7 +1007,7 @@ usteer_roam_log(struct sta_info *si, int min_signal)
+ static void
+ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
+ {
+-	struct sta_info *si;
++	struct sta_info *si, *moved;
+ 	int min_signal;
+ 	int peak;
+ 
+@@ -992,6 +1024,18 @@ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
+ 	list_for_each_entry(si, &ln->node.sta_info, node_list) {
+ 		usteer_roam_log(si, min_signal);
+ 
++		moved = usteer_roam_moved_to(si);
++		if (moved && !si->roam_moved)
++			MSG(VERBOSE, "station " MAC_ADDR_FMT " moved to %s, silent here for %u ms, heard there %lld ms ago: no more requests here\n",
++			    MAC_ADDR_DATA(si->sta->addr), usteer_node_name(moved->node),
++			    si->inactive_time, moved->last_heard ?
++			    (long long) (current_time - moved->last_heard) : -1LL);
++		si->roam_moved = !!moved;
++		if (moved) {
++			usteer_roam_set_state(si, ROAM_TRIGGER_IDLE, ev);
++			continue;
++		}
++
+ 		if (usteer_roam_signal_dropped(si, &peak)) {
+ 			usteer_roam_name_every_node(ln, si, peak);
+ 			continue;
+diff --git a/remote.c b/remote.c
+index 4aa6283..79bb9bc 100644
+--- a/remote.c
++++ b/remote.c
+@@ -182,9 +182,14 @@ interface_add_station(struct usteer_remote_node *node, struct blob_attr *data)
+ 
+ 	connect_change = si->connected != msg.connected;
+ 	si->connected = msg.connected;
++	if (connect_change)
++		si->connected_since = si->connected == STA_CONNECTED && !create ?
++				      current_time : 0;
+ 	si->signal = msg.signal;
+ 	si->seen = current_time - msg.seen;
+ 	si->last_connected = current_time - msg.last_connected;
++	si->last_heard = si->connected == STA_CONNECTED && msg.inactive >= 0 ?
++			 current_time - msg.inactive : 0;
+ 
+ 	/* What the other host makes of a station of log_mac_list: a new
+ 	 * connection or its end, a signal 3 dB off, or one heard anew */
+@@ -642,6 +647,9 @@ static void usteer_send_sta_info(struct sta_info *sta)
+ 	blob_put_int32(&buf, APMSG_STA_SEEN, seen);
+ 	blob_put_int32(&buf, APMSG_STA_LAST_CONNECTED, last_connected);
+ 	blob_put_int32(&buf, APMSG_STA_TIMEOUT, config.local_sta_timeout - seen);
++	if (sta->connected == STA_CONNECTED && sta->last_heard)
++		blob_put_int32(&buf, APMSG_STA_INACTIVE,
++			       current_time - sta->last_heard);
+ 	blob_nest_end(&buf, c);
+ }
+ 
+diff --git a/remote.h b/remote.h
+index a1486e7..a39d894 100644
+--- a/remote.h
++++ b/remote.h
+@@ -77,6 +77,9 @@ enum {
+ 	APMSG_STA_SEEN,
+ 	APMSG_STA_CONNECTED,
+ 	APMSG_STA_LAST_CONNECTED,
++	/* How long a connected station has sent nothing, in ms: optional, as
++	 * a host that does not know it skips it */
++	APMSG_STA_INACTIVE,
+ 	__APMSG_STA_MAX
+ };
+ 
+@@ -88,6 +91,7 @@ struct apmsg_sta {
+ 	int timeout;
+ 	int seen;
+ 	int last_connected;
++	int inactive; /* -1 if not sent */
+ };
+ 
+ bool parse_apmsg(struct apmsg *msg, struct blob_attr *data);
+diff --git a/sta.c b/sta.c
+index 7adb8a2..b70ce6c 100644
+--- a/sta.c
++++ b/sta.c
+@@ -272,6 +272,9 @@ void usteer_sta_disconnected(struct sta_info *si)
+ 	si->kick_time = 0;
+ 	si->connected_since = 0;
+ 	si->band_return_misses = 0;
++	si->inactive_time = 0;
++	si->last_heard = 0;
++	si->roam_moved = false;
+ 	si->dbg.link_time = 0;
+ 	usteer_sta_info_update_timeout(si, config.local_sta_timeout);
+ }
+diff --git a/ubus.c b/ubus.c
+index 92a5e8f..69d003e 100644
+--- a/ubus.c
++++ b/ubus.c
+@@ -182,6 +182,7 @@ struct cfg_item {
+ 	_cfg(I32, roam_drop_repeat_snr), \
+ 	_cfg(I32, band_return_snr), \
+ 	_cfg(U32, band_return_interval), \
++	_cfg(U32, roam_moved_inactive), \
+ 	_cfg(U32, roam_kick_delay), \
+ 	_cfg(U32, signal_diff_threshold), \
+ 	_cfg(U32, initial_connect_delay), \
+diff --git a/usteer.h b/usteer.h
+index 0e93689..710c6df 100644
+--- a/usteer.h
++++ b/usteer.h
+@@ -226,6 +226,8 @@ struct usteer_config {
+ 	int32_t band_return_snr;
+ 	uint32_t band_return_interval;
+ 
++	uint32_t roam_moved_inactive;
++
+ 	uint32_t roam_kick_delay;
+ 
+ 	uint32_t band_steering_interval;
+@@ -283,8 +285,19 @@ struct sta_info {
+ 	uint64_t created;
+ 	uint64_t seen;
+ 
++	/* When the station connected: here as nl80211 gives it; to another
++	 * host when this one learnt it, 0 if it was connected there already
++	 * when this one first heard of it */
+ 	uint64_t connected_since;
+ 	uint64_t last_connected;
++	/* Of a station connected here: how long it has sent nothing, as
++	 * nl80211 gives it */
++	uint32_t inactive_time;
++	/* When a connected station last sent a frame to its node: here as
++	 * nl80211 gives it, on another host as that host reports it; 0 if
++	 * unknown */
++	uint64_t last_heard;
++	bool roam_moved;
+ 
+ 	int signal;
+ 
+-- 
+2.43.0
+

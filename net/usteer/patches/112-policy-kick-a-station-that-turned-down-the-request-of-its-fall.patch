@@ -1,0 +1,367 @@
+From 6ea30af830d0f3993bd9f70d531115d52bab6a40 Mon Sep 17 00:00:00 2001
+From: Andrea Pesaresi <andreapesaresi82@gmail.com>
+Date: Sat, 19 Dec 2026 12:33:25 +0100
+Subject: [PATCH 112/112] policy: kick a station that turned down the request
+ of its fall
+
+A station that turns down the request for its fall may hold on to a link
+it is losing. Its answer gives the reason: status 7 with MBO reason "low
+RSSI in proposed BSS(s)", the nodes named being weaker where it was when
+it measured them. One held on for 75 s at -91 to -97 dBm, another for
+90 s down to -94 dBm, missing pings and lagging seconds behind, and both
+associated anew in the end, without FT.
+
+With the new options roam_drop_kick_snr (0 disables, the default) and
+roam_drop_kick_delay (ms, 3000 by default), a station that turned down a
+request of a fall within its connection, and stays at or below
+roam_drop_kick_snr for roam_drop_kick_delay, is disconnected with reason
+12, BSS transition, so that it associates anew at once wherever it hears
+best. A station that leaves the requests unanswered is left alone, and
+the guard of roam_trigger_interval after a kick keeps a station at the
+edge of the coverage from being kicked by the same node more than once
+a minute.
+
+A station that sends nothing keeps the signal of its last frame, which
+may never reach roam_drop_kick_snr: one turned the request of its fall
+down at -75 dBm on 2.4 GHz, stayed at -79, fell silent 12 s later and
+associated anew with the other host 23 s after that, the signal here
+frozen at -79 all along. With the new option roam_drop_kick_silent (ms,
+0 disables, the default), a station that has answered the request of its
+fall with a refusal and then sends nothing for roam_drop_kick_silent,
+within steer_reject_timeout of its answer and with its last signal at or
+below roam_trigger_snr, is disconnected too.
+
+This disconnects a station, which passive requests never did: it takes
+the new aggressiveness 2, between the passive requests of 1 and the
+disassociation imminent of what was 2. The levels above move up by one,
+each still doing what the ones below it do: 3 is disassociation
+imminent, 4 adds the timer, 5 forced disassociation, and the default
+goes from 3 to 4 to keep its behaviour. Name the levels in an enum
+rather than by number.
+
+Signed-off-by: Andrea Pesaresi <andreapesaresi82@gmail.com>
+---
+ band_steering.c                        |  4 +-
+ main.c                                 |  5 +-
+ openwrt/usteer/files/etc/config/usteer | 29 ++++++--
+ openwrt/usteer/files/etc/init.d/usteer |  1 +
+ policy.c                               | 98 +++++++++++++++++++++++++-
+ sta.c                                  |  1 +
+ ubus.c                                 |  3 +
+ usteer.h                               | 22 ++++++
+ 8 files changed, 154 insertions(+), 9 deletions(-)
+
+diff --git a/band_steering.c b/band_steering.c
+index 9f28603..190d5d4 100644
+--- a/band_steering.c
++++ b/band_steering.c
+@@ -123,10 +123,10 @@ void usteer_band_steering_perform_steer(struct usteer_local_node *ln)
+ 		if (si->bss_transition) {
+ 			si->roam_transition_request_validity_end = current_time + 10000;
+ 			validity_period = 10000 / usteer_local_node_get_beacon_interval(ln); /* ~ 10 seconds */
+-			if (si->sta->aggressiveness >= 2) {
++			if (si->sta->aggressiveness >= USTEER_AGGRESSIVENESS_DISASSOC_IMMINENT) {
+ 				if (!si->kick_time)
+ 					si->kick_time = current_time + config.roam_kick_delay;
+-				if (si->sta->aggressiveness >= 3)
++				if (si->sta->aggressiveness >= USTEER_AGGRESSIVENESS_DISASSOC_TIMER)
+ 					disassoc_timer = (si->kick_time - current_time) / usteer_local_node_get_beacon_interval(ln);
+ 				else
+ 					disassoc_timer = 0;
+diff --git a/main.c b/main.c
+index 9a4d34a..a0a7c66 100644
+--- a/main.c
++++ b/main.c
+@@ -96,7 +96,7 @@ void usteer_init_defaults(void)
+ 	config.remote_update_interval = 1000;
+ 	config.initial_connect_delay = 0;
+ 	config.remote_node_timeout = 10;
+-	config.aggressiveness = 3;
++	config.aggressiveness = USTEER_AGGRESSIVENESS_DISASSOC_TIMER;
+ 	config.reassociation_delay = 30;
+ 
+ 	config.steer_reject_timeout = 60000;
+@@ -118,6 +118,9 @@ void usteer_init_defaults(void)
+ 	config.roam_drop_threshold = 0;
+ 	config.roam_drop_interval = 5 * 1000;
+ 	config.roam_drop_repeat_snr = 0;
++	config.roam_drop_kick_snr = 0;
++	config.roam_drop_kick_delay = 3 * 1000;
++	config.roam_drop_kick_silent = 0;
+ 	config.band_return_snr = 0;
+ 	config.band_return_interval = 60 * 1000;
+ 	config.roam_moved_inactive = 0;
+diff --git a/openwrt/usteer/files/etc/config/usteer b/openwrt/usteer/files/etc/config/usteer
+index 8921214..52784e8 100644
+--- a/openwrt/usteer/files/etc/config/usteer
++++ b/openwrt/usteer/files/etc/config/usteer
+@@ -75,10 +75,14 @@ config usteer
+ 
+ 	# Aggressiveness of BSS-transition-request to push a station to another node (AP or band)
+ 	# 0 = no active transition / 1 = passive BSS-transition-request
+-	# 2 = BSS-transition-request with disassociation imminent
+-	# 3 = BSS-transition-request with disassociation imminent and timer
+-	# 4 = BSS-transition-request with disassociation imminent, timer and forced disassociation
+-	#option aggressiveness 3
++	# 2 = passive BSS-transition-request, and disconnection of a station that
++	#     turned down the request of its fall and stays at or below
++	#     roam_drop_kick_snr (needs roam_drop_threshold and roam_drop_kick_snr)
++	# 3 = BSS-transition-request with disassociation imminent
++	# 4 = BSS-transition-request with disassociation imminent and timer
++	# 5 = BSS-transition-request with disassociation imminent, timer and forced disassociation
++	# Each level does what the ones below it do.
++	#option aggressiveness 4
+ 
+ 	# Timeout (s in "1024ms") a station is requested to avoid reassociation after bss transition
+ 	#option reassociation_delay 30
+@@ -135,6 +139,23 @@ config usteer
+ 	# request before (0 disables)
+ 	#option roam_drop_repeat_snr 0
+ 
++	# With aggressiveness 2 or more, a client that turned down a request for
++	# its fall, and stays at this SNR or signal or below for
++	# roam_drop_kick_delay, is disconnected, so that it associates anew at
++	# once wherever it hears best (0 disables)
++	#option roam_drop_kick_snr 0
++
++	# Time (ms) a client stays at or below roam_drop_kick_snr before it is
++	# disconnected
++	#option roam_drop_kick_delay 3000
++
++	# With aggressiveness 2 or more, a client that turned down a request for
++	# its fall, and then sends nothing for this long (ms) within
++	# steer_reject_timeout of its answer, its last signal at or below
++	# roam_trigger_snr, is disconnected too: its signal no longer changes
++	# while it sends nothing (0 disables)
++	#option roam_drop_kick_silent 0
++
+ 	# A client on 2.4 GHz whose beacon report shows a 5 GHz node of its SSID at
+ 	# this SNR or signal or more gets a BSS transition request naming that node
+ 	# (0 disables)
+diff --git a/openwrt/usteer/files/etc/init.d/usteer b/openwrt/usteer/files/etc/init.d/usteer
+index 5a8399d..5308662 100755
+--- a/openwrt/usteer/files/etc/init.d/usteer
++++ b/openwrt/usteer/files/etc/init.d/usteer
+@@ -88,6 +88,7 @@ uci_usteer() {
+ 		roam_kick_delay roam_scan_tries roam_scan_timeout \
+ 		roam_scan_snr roam_scan_interval roam_trigger_snr roam_trigger_interval \
+ 		roam_drop_threshold roam_drop_interval roam_drop_repeat_snr \
++		roam_drop_kick_snr roam_drop_kick_delay roam_drop_kick_silent \
+ 		band_return_snr band_return_interval roam_moved_inactive \
+ 		roam_reject_limit \
+ 		link_measurement_interval \
+diff --git a/policy.c b/policy.c
+index 31cff46..88fe518 100644
+--- a/policy.c
++++ b/policy.c
+@@ -543,10 +543,10 @@ usteer_roam_trigger_sm(struct usteer_local_node *ln, struct sta_info *si)
+ 		si->roam_request_time = current_time;
+ 		si->roam_request_counted = false;
+ 		validity_period = 10000 / usteer_local_node_get_beacon_interval(ln); /* ~ 10 seconds */
+-		if (si->sta->aggressiveness >= 2) {
++		if (si->sta->aggressiveness >= USTEER_AGGRESSIVENESS_DISASSOC_IMMINENT) {
+ 			if (!si->kick_time)
+ 				si->kick_time = current_time + config.roam_kick_delay;
+-			if (si->sta->aggressiveness >= 3)
++			if (si->sta->aggressiveness >= USTEER_AGGRESSIVENESS_DISASSOC_TIMER)
+ 				disassoc_timer = (si->kick_time - current_time) / usteer_local_node_get_beacon_interval(ln);
+ 			else
+ 				disassoc_timer = 0;
+@@ -691,6 +691,8 @@ usteer_roam_name_every_node(struct usteer_local_node *ln, struct sta_info *si,
+ 		MSG(VERBOSE, "station " MAC_ADDR_FMT " signal still falling, %d dBm, %d at the request before\n",
+ 		    MAC_ADDR_DATA(si->sta->addr), si->signal, si->roam_drop_signal);
+ 
++	if (peak != NO_SIGNAL)
++		si->roam_drop_start = current_time;
+ 	si->roam_drop_time = current_time;
+ 	si->roam_drop_signal = si->signal;
+ 	validity_period = 10000 / usteer_local_node_get_beacon_interval(ln);
+@@ -746,6 +748,80 @@ usteer_roam_signal_still_falling(struct sta_info *si)
+ 	return true;
+ }
+ 
++/* A station that turned down a request of its fall, and stays at or below
++ * roam_drop_kick_snr for roam_drop_kick_delay, holds on to a link it is
++ * losing. Its answer gave the reason: status 7 with MBO reason "low RSSI
++ * in proposed BSS(s)", the nodes it was named being weaker where it was
++ * when it measured them. One held on for 75 s at -91 to -97 dBm, another
++ * for 90 s down to -94 dBm, missing pings and lagging seconds behind, and
++ * both associated anew in the end. Disconnecting it makes it associate
++ * anew at once, wherever it hears best. Only a fall whose request it
++ * answered counts: one that does not answer is left alone. From
++ * aggressiveness 2 on.
++ *
++ * A station that sends nothing keeps the signal of its last frame: one
++ * turned the request of its fall down at -75 dBm on 2.4 GHz, stayed at
++ * -79 and fell silent 12 s later, and associated anew with the other host
++ * 23 s after that, at -45, the signal here frozen at -79 all along. So
++ * once it has answered the request, a station that sends nothing for
++ * roam_drop_kick_silent, within steer_reject_timeout of its answer and with
++ * its last signal at or below roam_trigger_snr, is disconnected too. */
++enum usteer_drop_kick {
++	USTEER_DROP_KICK_NONE,
++	USTEER_DROP_KICK_SIGNAL,
++	USTEER_DROP_KICK_SILENT,
++};
++
++static enum usteer_drop_kick
++usteer_roam_drop_kick(struct sta_info *si)
++{
++	uint64_t answer = si->bss_transition_response.timestamp;
++	bool below = false;
++
++	if ((!config.roam_drop_kick_snr && !config.roam_drop_kick_silent) ||
++	    !config.roam_drop_threshold)
++		return USTEER_DROP_KICK_NONE;
++
++	if (si->connected != STA_CONNECTED ||
++	    si->sta->aggressiveness < USTEER_AGGRESSIVENESS_DROP_KICK ||
++	    si->signal == NO_SIGNAL)
++		return USTEER_DROP_KICK_NONE;
++
++	if (config.roam_drop_kick_snr)
++		below = si->signal <= usteer_snr_to_signal(si->node, config.roam_drop_kick_snr);
++
++	if (!below)
++		si->roam_drop_kick_below = 0;
++	else if (!si->roam_drop_kick_below)
++		si->roam_drop_kick_below = current_time;
++
++	/* A fall within this connection, a request of which it turned down */
++	if (!si->roam_drop_start || si->roam_drop_start < si->connected_since)
++		return USTEER_DROP_KICK_NONE;
++
++	if (answer < si->roam_drop_start ||
++	    !si->bss_transition_response.status_code)
++		return USTEER_DROP_KICK_NONE;
++
++	/* Skip on pending kick */
++	if (si->kick_time && si->kick_time <= current_time)
++		return USTEER_DROP_KICK_NONE;
++
++	if (below &&
++	    current_time - si->roam_drop_kick_below >= config.roam_drop_kick_delay)
++		return USTEER_DROP_KICK_SIGNAL;
++
++	/* Silent since after the request, soon after its answer */
++	if (config.roam_drop_kick_silent &&
++	    si->inactive_time >= config.roam_drop_kick_silent &&
++	    si->last_heard >= si->roam_drop_time &&
++	    current_time - answer < config.steer_reject_timeout &&
++	    si->signal <= usteer_snr_to_signal(si->node, config.roam_trigger_snr))
++		return USTEER_DROP_KICK_SILENT;
++
++	return USTEER_DROP_KICK_NONE;
++}
++
+ /* RCPI from which a Beacon report reads differently the standard way and
+  * as 255 + dBm: the standard reading of 145 is -37.5 dBm, the other -110 */
+ #define USTEER_RCPI_AMBIGUOUS 145
+@@ -1048,6 +1124,7 @@ static void
+ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
+ {
+ 	struct sta_info *si, *moved;
++	enum usteer_drop_kick kick;
+ 	int min_signal;
+ 	int peak;
+ 
+@@ -1076,6 +1153,23 @@ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
+ 			continue;
+ 		}
+ 
++		kick = usteer_roam_drop_kick(si);
++		if (kick == USTEER_DROP_KICK_SIGNAL)
++			MSG(VERBOSE, "station " MAC_ADDR_FMT " turned down the request for its fall with status %u and is at %d dBm for %llu ms, kicking it\n",
++			    MAC_ADDR_DATA(si->sta->addr),
++			    si->bss_transition_response.status_code, si->signal,
++			    (unsigned long long) (current_time - si->roam_drop_kick_below));
++		else if (kick == USTEER_DROP_KICK_SILENT)
++			MSG(VERBOSE, "station " MAC_ADDR_FMT " turned down the request for its fall with status %u and has sent nothing for %u ms since, last at %d dBm, kicking it\n",
++			    MAC_ADDR_DATA(si->sta->addr),
++			    si->bss_transition_response.status_code,
++			    si->inactive_time, si->signal);
++		if (kick != USTEER_DROP_KICK_NONE) {
++			usteer_roam_set_state(si, ROAM_TRIGGER_IDLE, ev);
++			usteer_ubus_kick_client(si, KICK_REASON_BSS_TRANSITION);
++			continue;
++		}
++
+ 		if (usteer_roam_signal_dropped(si, &peak)) {
+ 			usteer_roam_name_every_node(ln, si, peak);
+ 			continue;
+diff --git a/sta.c b/sta.c
+index b4f23f6..a4e6f03 100644
+--- a/sta.c
++++ b/sta.c
+@@ -273,6 +273,7 @@ void usteer_sta_disconnected(struct sta_info *si)
+ 	si->connected_since = 0;
+ 	si->band_return_misses = 0;
+ 	si->roam_rejects = 0;
++	si->roam_drop_kick_below = 0;
+ 	si->inactive_time = 0;
+ 	si->last_heard = 0;
+ 	si->roam_moved = false;
+diff --git a/ubus.c b/ubus.c
+index e828fba..60ae4e9 100644
+--- a/ubus.c
++++ b/ubus.c
+@@ -180,6 +180,9 @@ struct cfg_item {
+ 	_cfg(U32, roam_drop_threshold), \
+ 	_cfg(U32, roam_drop_interval), \
+ 	_cfg(I32, roam_drop_repeat_snr), \
++	_cfg(I32, roam_drop_kick_snr), \
++	_cfg(U32, roam_drop_kick_delay), \
++	_cfg(U32, roam_drop_kick_silent), \
+ 	_cfg(I32, band_return_snr), \
+ 	_cfg(U32, band_return_interval), \
+ 	_cfg(U32, roam_moved_inactive), \
+diff --git a/usteer.h b/usteer.h
+index 4f99628..05c1985 100644
+--- a/usteer.h
++++ b/usteer.h
+@@ -85,6 +85,23 @@ enum usteer_beacon_measurement_mode {
+ 	BEACON_MEASUREMENT_TABLE = 2,
+ };
+ 
++/* Levels of aggressiveness. Each does what the ones below it do. */
++enum usteer_aggressiveness {
++	/* No BSS transition request */
++	USTEER_AGGRESSIVENESS_NONE = 0,
++	/* Passive BSS transition requests */
++	USTEER_AGGRESSIVENESS_PASSIVE = 1,
++	/* Disconnect a station that turned down the request of its fall and
++	 * stays at or below roam_drop_kick_snr */
++	USTEER_AGGRESSIVENESS_DROP_KICK = 2,
++	/* Disassociation imminent, kick after roam_kick_delay */
++	USTEER_AGGRESSIVENESS_DISASSOC_IMMINENT = 3,
++	/* Disassociation timer as well */
++	USTEER_AGGRESSIVENESS_DISASSOC_TIMER = 4,
++	/* Forced disassociation */
++	USTEER_AGGRESSIVENESS_FORCED = 5,
++};
++
+ enum usteer_kick_reason_code
+ {
+ 	KICK_REASON_UNSPECIFIED = 1,
+@@ -222,6 +239,9 @@ struct usteer_config {
+ 	uint32_t roam_drop_threshold;
+ 	uint32_t roam_drop_interval;
+ 	int32_t roam_drop_repeat_snr;
++	int32_t roam_drop_kick_snr;
++	uint32_t roam_drop_kick_delay;
++	uint32_t roam_drop_kick_silent;
+ 
+ 	int32_t band_return_snr;
+ 	uint32_t band_return_interval;
+@@ -322,6 +342,8 @@ struct sta_info {
+ 	uint64_t roam_scan_timeout_start;
+ 	uint64_t roam_drop_time;
+ 	int roam_drop_signal;
++	uint64_t roam_drop_start;
++	uint64_t roam_drop_kick_below;
+ 
+ 	uint64_t band_return_scan;
+ 	uint64_t band_return_time;
+-- 
+2.43.0
+

@@ -1,0 +1,586 @@
+From 7bb8144357793c3bbb2321d1685874e78d661f7c Mon Sep 17 00:00:00 2001
+From: Andrea Pesaresi <andreapesaresi82@gmail.com>
+Date: Sat, 19 Dec 2026 00:07:14 +0100
+Subject: [PATCH 108/112] policy: prefer the other host's 5 GHz and ask again
+ while falling
+
+The request patch 106 sends to a station whose signal falls fast names
+every node without a preference, the other band of its own host first.
+A phone falling from -62 to -72 dBm on 2.4 GHz accepted it and went over
+FT to the 5 GHz of its own host, at -71 dBm, and three seconds later on
+its own to the 5 GHz of the other host, at -49 dBm.
+
+Name the nodes with a BSS Transition Candidate Preference, most
+preferred first: the 5 GHz of another host (255), the 2.4 GHz of the
+station's own host (200), which reaches further and keeps it on the same
+host over FT, the 2.4 GHz of another host (150), the 5 GHz of its own
+host (100).
+
+The same phone turned the request down with status 7 at -72 dBm on
+5 GHz: where it was, the other host was still weaker than its own. It
+then held on for two minutes at -88 to -92 dBm and associated anew with
+the other host after missing 24 seconds; the roam state machine found no
+target, as the other host, on a DFS channel, never heard it. Add
+roam_drop_repeat_snr: below it, a station that got a request for a fall
+gets it again, roam_drop_interval apart, each time it is 2 dB weaker than
+at the request before, until it accepts one or the connection ends.
+
+Once on 2.4 GHz nothing brings a station back to 5 GHz while its signal
+stays above roam_scan_snr: the phone stayed four minutes at -66 to
+-75 dBm with the 5 GHz of the other host at -49 dBm. Add band_return_snr
+and band_return_interval: a station on 2.4 GHz that supports active
+Beacon reports is asked for one every band_return_interval, and if it
+measures a 5 GHz node of its SSID at band_return_snr or more, it gets a
+request naming that node, the strongest one, once per report. The
+phone answers Beacon requests on 2.4 GHz with the 5 GHz of its host.
+
+A Raspberry Pi on 2.4 GHz answered every Beacon request and never a BSS
+transition request, and got both every minute. A station that leaves
+three of these requests in a row unanswered gets no more of either until
+it connects anew.
+
+All three are off by default.
+
+Signed-off-by: Andrea Pesaresi <andreapesaresi82@gmail.com>
+---
+ main.c                                 |   3 +
+ openwrt/usteer/files/etc/config/usteer |  14 +++
+ openwrt/usteer/files/etc/init.d/usteer |   3 +-
+ policy.c                               | 168 ++++++++++++++++++++++++-
+ sta.c                                  |   1 +
+ ubus.c                                 | 146 ++++++++++++++++++---
+ usteer.h                               |  26 ++++
+ 7 files changed, 341 insertions(+), 20 deletions(-)
+
+diff --git a/main.c b/main.c
+index dca65ec..3a91cd6 100644
+--- a/main.c
++++ b/main.c
+@@ -117,6 +117,9 @@ void usteer_init_defaults(void)
+ 	config.roam_trigger_interval = 60 * 1000;
+ 	config.roam_drop_threshold = 0;
+ 	config.roam_drop_interval = 5 * 1000;
++	config.roam_drop_repeat_snr = 0;
++	config.band_return_snr = 0;
++	config.band_return_interval = 60 * 1000;
+ 
+ 	config.min_snr_kick_delay = 5 * 1000;
+ 
+diff --git a/openwrt/usteer/files/etc/config/usteer b/openwrt/usteer/files/etc/config/usteer
+index c99952b..eddb96f 100644
+--- a/openwrt/usteer/files/etc/config/usteer
++++ b/openwrt/usteer/files/etc/config/usteer
+@@ -124,6 +124,20 @@ config usteer
+ 	# another node heard of the client no longer counts
+ 	#option roam_drop_interval 5000
+ 
++	# Below this SNR or signal, a client that got a request for a fall gets it
++	# again, roam_drop_interval apart, each time it is 2 dB weaker than at the
++	# request before (0 disables)
++	#option roam_drop_repeat_snr 0
++
++	# A client on 2.4 GHz whose beacon report shows a 5 GHz node of its SSID at
++	# this SNR or signal or more gets a BSS transition request naming that node
++	# (0 disables)
++	#option band_return_snr 0
++
++	# Time (ms) between two beacon requests to a client on 2.4 GHz for
++	# band_return_snr, and so between two such transition requests
++	#option band_return_interval 60000
++
+ 	# Timeout (ms) for client roam requests. usteer will kick the client after this times out.
+ 	#option roam_kick_delay 10000
+ 
+diff --git a/openwrt/usteer/files/etc/init.d/usteer b/openwrt/usteer/files/etc/init.d/usteer
+index d3482d9..3ae8c46 100755
+--- a/openwrt/usteer/files/etc/init.d/usteer
++++ b/openwrt/usteer/files/etc/init.d/usteer
+@@ -86,7 +86,8 @@ uci_usteer() {
+ 		initial_connect_delay steer_reject_timeout roam_process_timeout\
+ 		roam_kick_delay roam_scan_tries roam_scan_timeout \
+ 		roam_scan_snr roam_scan_interval roam_trigger_snr roam_trigger_interval \
+-		roam_drop_threshold roam_drop_interval \
++		roam_drop_threshold roam_drop_interval roam_drop_repeat_snr \
++		band_return_snr band_return_interval \
+ 		link_measurement_interval \
+ 		band_steering_interval band_steering_min_snr band_steering_signal_threshold \
+ 		load_kick_threshold load_kick_delay load_kick_min_clients \
+diff --git a/policy.c b/policy.c
+index 99158bd..7c0ecd1 100644
+--- a/policy.c
++++ b/policy.c
+@@ -655,10 +655,15 @@ usteer_roam_name_every_node(struct usteer_local_node *ln, struct sta_info *si,
+ 	int min_signal = si->signal - (int) config.signal_diff_threshold;
+ 	uint32_t validity_period;
+ 
+-	MSG(VERBOSE, "station " MAC_ADDR_FMT " signal fell from %d to %d dBm within %u ms\n",
+-	    MAC_ADDR_DATA(si->sta->addr), peak, si->signal, config.roam_drop_interval);
++	if (peak != NO_SIGNAL)
++		MSG(VERBOSE, "station " MAC_ADDR_FMT " signal fell from %d to %d dBm within %u ms\n",
++		    MAC_ADDR_DATA(si->sta->addr), peak, si->signal, config.roam_drop_interval);
++	else
++		MSG(VERBOSE, "station " MAC_ADDR_FMT " signal still falling, %d dBm, %d at the request before\n",
++		    MAC_ADDR_DATA(si->sta->addr), si->signal, si->roam_drop_signal);
+ 
+ 	si->roam_drop_time = current_time;
++	si->roam_drop_signal = si->signal;
+ 	validity_period = 10000 / usteer_local_node_get_beacon_interval(ln);
+ 	if (usteer_ubus_bss_transition_request_heard(si, 1, true, validity_period,
+ 						     min_signal) == UBUS_STATUS_NO_DATA) {
+@@ -670,6 +675,159 @@ usteer_roam_name_every_node(struct usteer_local_node *ln, struct sta_info *si,
+ 	si->roam_transition_request_validity_end = current_time + 10000;
+ }
+ 
++/* After a request for a fall, a station that keeps falling below
++ * roam_drop_repeat_snr gets it again, roam_drop_interval apart and each time
++ * USTEER_ROAM_DROP_REPEAT_DB weaker than at the request before. At the first
++ * request the other host may still be weaker than its own where the station
++ * is, and it turns the request down with status 7: one did so at -72 dBm,
++ * then held on for two minutes at -88 to -92 dBm, with the other host far
++ * better by then, and associated anew there after missing 24 seconds. */
++static bool
++usteer_roam_signal_still_falling(struct sta_info *si)
++{
++	if (!config.roam_drop_threshold || !config.roam_drop_repeat_snr ||
++	    !si->bss_transition)
++		return false;
++
++	if (si->connected != STA_CONNECTED || !si->sta->aggressiveness)
++		return false;
++
++	/* Only after a request for a fall within this connection */
++	if (!si->roam_drop_time || si->roam_drop_time < si->connected_since)
++		return false;
++
++	if (current_time - si->roam_drop_time < config.roam_drop_interval)
++		return false;
++
++	if (si->signal >= usteer_snr_to_signal(si->node, config.roam_drop_repeat_snr))
++		return false;
++
++	if (si->signal > si->roam_drop_signal - USTEER_ROAM_DROP_REPEAT_DB)
++		return false;
++
++	/* Skip on pending kick */
++	if (si->kick_time && si->kick_time <= current_time)
++		return false;
++
++	/* It accepted a request since, and is on its way */
++	if (si->bss_transition_response.timestamp >= si->roam_drop_time &&
++	    !si->bss_transition_response.status_code)
++		return false;
++
++	return true;
++}
++
++/* RCPI from which a Beacon report reads differently the standard way and
++ * as 255 + dBm: the standard reading of 145 is -37.5 dBm, the other -110 */
++#define USTEER_RCPI_AMBIGUOUS 145
++
++/* A station on 2.4 GHz is asked for a Beacon report every
++ * band_return_interval. If it measures a 5 GHz node of its SSID at
++ * band_return_snr or more, it gets a request naming that node, the
++ * strongest one if several, once per report. A request for a fall may have
++ * sent it to the 2.4 GHz of its own host, and nothing else brings it back to
++ * 5 GHz while its signal stays above roam_scan_snr: one stayed four minutes
++ * at -66 to -75 dBm with the 5 GHz of the other host at -49 dBm.
++ * A station that leaves USTEER_BAND_RETURN_MAX_MISSES of these requests in
++ * a row unanswered gets neither them nor the Beacon requests any more until
++ * it connects anew: one answered every Beacon request and never a BSS
++ * transition request, and got both every minute. */
++static void
++usteer_local_node_band_return(struct usteer_local_node *ln, struct sta_info *si)
++{
++	struct usteer_measurement_report *cur = NULL, *mr;
++	struct usteer_node *node, *best = NULL;
++	int signal, best_signal = 0;
++	uint32_t validity_period;
++	bool offset = false, scanned;
++
++	if (!config.band_return_snr || !config.band_return_interval)
++		return;
++
++	if (si->node->freq > 4000 || !si->bss_transition ||
++	    !usteer_sta_supports_beacon_measurement_mode(si, BEACON_MEASUREMENT_ACTIVE))
++		return;
++
++	if (!usteer_policy_can_roam(si, config.roam_drop_interval))
++		return;
++
++	/* The last request of this connection, once its validity is over:
++	 * answered or not */
++	if (si->band_return_time && si->band_return_time >= si->connected_since &&
++	    !si->band_return_counted) {
++		si->band_return_counted = true;
++		if (si->bss_transition_response.timestamp >= si->band_return_time) {
++			si->band_return_misses = 0;
++		} else if (++si->band_return_misses >= USTEER_BAND_RETURN_MAX_MISSES) {
++			MSG(VERBOSE, "station " MAC_ADDR_FMT " left %u requests for 5 GHz unanswered, no more until it connects anew\n",
++			    MAC_ADDR_DATA(si->sta->addr), si->band_return_misses);
++		}
++	}
++
++	if (si->band_return_misses >= USTEER_BAND_RETURN_MAX_MISSES)
++		return;
++
++	/* What it measured in an earlier connection does not count */
++	scanned = si->band_return_scan && si->band_return_scan >= si->connected_since;
++
++	if (scanned && si->band_return_time < si->band_return_scan) {
++		/* Its measurement of its own node in the same report tells how
++		 * it reads RCPI; a Link Measurement Report may have replaced it,
++		 * then only an RCPI with one reading counts */
++		cur = usteer_roam_measurement(si, si->node, si->band_return_scan);
++		if (cur)
++			offset = usteer_roam_rcpi_offset(si, cur);
++
++		list_for_each_entry(mr, &si->sta->measurements, sta_list) {
++			node = mr->node;
++			if (node == si->node || node->freq < 4000)
++				continue;
++
++			if (!usteer_roam_measurement_valid(mr, si->band_return_scan))
++				continue;
++
++			if (!cur && mr->rcpi >= USTEER_RCPI_AMBIGUOUS)
++				continue;
++
++			if (strcmp(node->ssid, si->node->ssid) != 0)
++				continue;
++
++			if (!usteer_policy_node_below_max_assoc(node))
++				continue;
++
++			signal = usteer_roam_rcpi_signal(mr, offset);
++			if (signal < usteer_snr_to_signal(node, config.band_return_snr))
++				continue;
++
++			if (best && signal <= best_signal)
++				continue;
++
++			best = node;
++			best_signal = signal;
++		}
++	}
++
++	if (best) {
++		MSG(VERBOSE, "station " MAC_ADDR_FMT " on 2.4 GHz at %d dBm measures %s at %d dBm\n",
++		    MAC_ADDR_DATA(si->sta->addr), si->signal, usteer_node_name(best),
++		    best_signal);
++		si->band_return_time = current_time;
++		si->band_return_counted = false;
++		validity_period = 10000 / usteer_local_node_get_beacon_interval(ln);
++		usteer_ubus_bss_transition_request(si, 1, false, 0, true,
++						   validity_period, best);
++		si->roam_transition_request_validity_end = current_time + 10000;
++		return;
++	}
++
++	if (scanned &&
++	    current_time - si->band_return_scan < config.band_return_interval)
++		return;
++
++	si->band_return_scan = current_time;
++	usteer_ubus_trigger_client_scan(si);
++}
++
+ static void
+ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
+ {
+@@ -693,8 +851,14 @@ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
+ 			continue;
+ 		}
+ 
++		if (usteer_roam_signal_still_falling(si)) {
++			usteer_roam_name_every_node(ln, si, NO_SIGNAL);
++			continue;
++		}
++
+ 		if (!usteer_local_node_roam_sm_active(si, min_signal)) {
+ 			usteer_roam_set_state(si, ROAM_TRIGGER_IDLE, ev);
++			usteer_local_node_band_return(ln, si);
+ 			continue;
+ 		}
+ 
+diff --git a/sta.c b/sta.c
+index b4ebb9b..cbec220 100644
+--- a/sta.c
++++ b/sta.c
+@@ -179,6 +179,7 @@ void usteer_sta_disconnected(struct sta_info *si)
+ 	si->signal_history_pos = 0;
+ 	si->kick_time = 0;
+ 	si->connected_since = 0;
++	si->band_return_misses = 0;
+ 	usteer_sta_info_update_timeout(si, config.local_sta_timeout);
+ }
+ 
+diff --git a/ubus.c b/ubus.c
+index 97d4cbb..d083f73 100644
+--- a/ubus.c
++++ b/ubus.c
+@@ -178,6 +178,9 @@ struct cfg_item {
+ 	_cfg(U32, roam_trigger_interval), \
+ 	_cfg(U32, roam_drop_threshold), \
+ 	_cfg(U32, roam_drop_interval), \
++	_cfg(I32, roam_drop_repeat_snr), \
++	_cfg(I32, band_return_snr), \
++	_cfg(U32, band_return_interval), \
+ 	_cfg(U32, roam_kick_delay), \
+ 	_cfg(U32, signal_diff_threshold), \
+ 	_cfg(U32, initial_connect_delay), \
+@@ -607,8 +610,10 @@ struct ubus_object usteer_obj = {
+ 	.n_methods = ARRAY_SIZE(usteer_methods),
+ };
+ 
+-static bool
+-usteer_add_nr_entry(struct usteer_node *ln, struct usteer_node *node)
++/* The Neighbor Report of a node a station of ln may go to, in hex as hostapd
++ * gives it, or NULL */
++static const char *
++usteer_nr_hex(struct usteer_node *ln, struct usteer_node *node)
+ {
+ 	struct blobmsg_policy policy[3] = {
+ 		{ .type = BLOBMSG_TYPE_STRING },
+@@ -618,27 +623,90 @@ usteer_add_nr_entry(struct usteer_node *ln, struct usteer_node *node)
+ 	struct blob_attr *tb[3];
+ 
+ 	if (!node->rrm_nr)
+-		return false;
++		return NULL;
+ 
+ 	if (strcmp(ln->ssid, node->ssid) != 0)
+-		return false;
++		return NULL;
+ 
+ 	if (!usteer_policy_node_below_max_assoc(node))
+-		return false;
++		return NULL;
+ 
+ 	blobmsg_parse_array(policy, ARRAY_SIZE(tb), tb,
+ 			    blobmsg_data(node->rrm_nr),
+ 			    blobmsg_data_len(node->rrm_nr));
+ 	if (!tb[2])
++		return NULL;
++
++	return blobmsg_get_string(tb[2]);
++}
++
++static bool
++usteer_add_nr_entry(struct usteer_node *ln, struct usteer_node *node)
++{
++	const char *nr = usteer_nr_hex(ln, node);
++
++	if (!nr)
+ 		return false;
+ 
+-	blobmsg_add_field(&b, BLOBMSG_TYPE_STRING, "",
+-			  blobmsg_data(tb[2]),
+-			  blobmsg_data_len(tb[2]));
+-	
++	blobmsg_add_string(&b, "", nr);
+ 	return true;
+ }
+ 
++/* BSSID, BSSID Information, Operating Class, Channel Number, PHY Type */
++#define USTEER_NR_FIXED_LEN 13
++#define USTEER_NR_CANDIDATE_PREFERENCE 3
++
++/* Add a Neighbor Report with a BSS Transition Candidate Preference
++ * subelement, before the first subelement of a higher ID: they go in
++ * increasing order of their ID (802.11-2024 9.4.2.35). One that has a
++ * preference already, or does not parse, goes as it is. */
++static void
++usteer_add_nr_entry_pref(const char *nr, uint8_t pref)
++{
++	char buf[2 * 255 + 1];
++	size_t len = strlen(nr);
++	size_t pos = 2 * USTEER_NR_FIXED_LEN;
++	unsigned int id, sublen;
++
++	if (len < pos || len + 6 > sizeof(buf) - 1)
++		goto unchanged;
++
++	while (pos + 4 <= len && sscanf(nr + pos, "%2x%2x", &id, &sublen) == 2) {
++		if (id == USTEER_NR_CANDIDATE_PREFERENCE)
++			goto unchanged;
++		if (id > USTEER_NR_CANDIDATE_PREFERENCE)
++			break;
++		pos += 4 + 2 * sublen;
++	}
++
++	if (pos > len)
++		goto unchanged;
++
++	snprintf(buf, sizeof(buf), "%.*s%02x01%02x%s", (int) pos, nr,
++		 USTEER_NR_CANDIDATE_PREFERENCE, pref, nr + pos);
++	blobmsg_add_string(&b, "", buf);
++	return;
++
++unchanged:
++	blobmsg_add_string(&b, "", nr);
++}
++
++/* For a station whose signal falls fast: the 5 GHz of another host first,
++ * where it is best off if it hears it well enough already; else the 2.4 GHz
++ * of its own host, which reaches further and keeps it on the same host over
++ * FT; then the 2.4 GHz of another host; the 5 GHz of its own host last, as a
++ * station leaving its host on 2.4 GHz is leaving its 5 GHz behind too. */
++static uint8_t
++usteer_drop_preference(struct usteer_node *node)
++{
++	bool band_5g = node->freq > 4000;
++
++	if (node->type == NODE_TYPE_REMOTE)
++		return band_5g ? USTEER_DROP_PREF_REMOTE_5G : USTEER_DROP_PREF_REMOTE_2G;
++
++	return band_5g ? USTEER_DROP_PREF_LOCAL_5G : USTEER_DROP_PREF_LOCAL_2G;
++}
++
+ static void
+ usteer_ubus_disassoc_add_neighbor(struct sta_info *si, struct usteer_node *node)
+ {
+@@ -683,26 +751,34 @@ usteer_ubus_node_hears_sta(struct sta_info *si, struct usteer_node *node,
+ 	return false;
+ }
+ 
++/* Name every node but the station's own and, with min_signal, those that
++ * hear it weaker than that. With min_signal the station's signal falls
++ * fast: each node goes with its preference, the most preferred first. */
+ static int
+ usteer_ubus_disassoc_add_neighbors(struct sta_info *si, int min_signal)
+ {
+ 	struct usteer_node *node, *last_remote_neighbor = NULL;
+-	int i = 0;
++	struct usteer_node *list[32];
++	char names[512];
++	unsigned int max = config.max_neighbor_reports;
++	int i = 0, j, len = 0;
+ 	void *c;
+ 
+-	c = blobmsg_open_array(&b, "neighbors");
++	if (max > ARRAY_SIZE(list))
++		max = ARRAY_SIZE(list);
++
+ 	for_each_local_node(node) {
+-		if (i >= config.max_neighbor_reports)
++		if (i >= max)
+ 			break;
+ 		if (si->node == node)
+ 			continue;
+ 		if (!usteer_ubus_node_hears_sta(si, node, min_signal))
+ 			continue;
+-		if (usteer_add_nr_entry(si->node, node))
+-			i++;
++		if (usteer_nr_hex(si->node, node))
++			list[i++] = node;
+ 	}
+ 
+-	while (i < config.max_neighbor_reports) {
++	while (i < max) {
+ 		node = usteer_node_get_next_neighbor(si->node, last_remote_neighbor);
+ 		if (!node) {
+ 			/* No more nodes available */
+@@ -712,11 +788,47 @@ usteer_ubus_disassoc_add_neighbors(struct sta_info *si, int min_signal)
+ 		last_remote_neighbor = node;
+ 		if (!usteer_ubus_node_hears_sta(si, node, min_signal))
+ 			continue;
+-		if (usteer_add_nr_entry(si->node, node))
+-			i++;
++		if (usteer_nr_hex(si->node, node))
++			list[i++] = node;
++	}
++
++	if (min_signal != NO_SIGNAL) {
++		/* Most preferred first, the order otherwise kept */
++		for (j = 1; j < i; j++) {
++			struct usteer_node *cur = list[j];
++			int k = j - 1;
++
++			while (k >= 0 && usteer_drop_preference(list[k]) <
++					 usteer_drop_preference(cur)) {
++				list[k + 1] = list[k];
++				k--;
++			}
++			list[k + 1] = cur;
++		}
++	}
++
++	names[0] = 0;
++	c = blobmsg_open_array(&b, "neighbors");
++	for (j = 0; j < i; j++) {
++		const char *nr = usteer_nr_hex(si->node, list[j]);
++
++		if (min_signal == NO_SIGNAL) {
++			blobmsg_add_string(&b, "", nr);
++			continue;
++		}
++
++		usteer_add_nr_entry_pref(nr, usteer_drop_preference(list[j]));
++		if (len >= 0 && len < (int) sizeof(names))
++			len += snprintf(names + len, sizeof(names) - len, " %s=%u",
++					usteer_node_name(list[j]),
++					usteer_drop_preference(list[j]));
+ 	}
+ 	blobmsg_close_array(&b, c);
+ 
++	if (i && min_signal != NO_SIGNAL)
++		MSG(VERBOSE, "station " MAC_ADDR_FMT " candidates:%s\n",
++		    MAC_ADDR_DATA(si->sta->addr), names);
++
+ 	return i;
+ }
+ 
+diff --git a/usteer.h b/usteer.h
+index 93143c3..d86d930 100644
+--- a/usteer.h
++++ b/usteer.h
+@@ -34,6 +34,22 @@
+ /* Signal updates of a connected station kept for roam_drop_interval */
+ #define USTEER_SIGNAL_HISTORY 16
+ 
++/* How much weaker a station has to be than at the last request for a fall
++ * to get the request again below roam_drop_repeat_snr */
++#define USTEER_ROAM_DROP_REPEAT_DB 2
++
++/* Requests for 5 GHz a station leaves unanswered in a row before it gets
++ * no more within its connection */
++#define USTEER_BAND_RETURN_MAX_MISSES 3
++
++/* BSS Transition Candidate Preference of the nodes named to a station whose
++ * signal falls fast: 5 GHz of another host, 2.4 GHz of its own host,
++ * 2.4 GHz of another host, 5 GHz of its own host */
++#define USTEER_DROP_PREF_REMOTE_5G 255
++#define USTEER_DROP_PREF_LOCAL_2G 200
++#define USTEER_DROP_PREF_REMOTE_2G 150
++#define USTEER_DROP_PREF_LOCAL_5G 100
++
+ #define __STR(x)		#x
+ #define _STR(x)			__STR(x)
+ 
+@@ -204,6 +220,10 @@ struct usteer_config {
+ 
+ 	uint32_t roam_drop_threshold;
+ 	uint32_t roam_drop_interval;
++	int32_t roam_drop_repeat_snr;
++
++	int32_t band_return_snr;
++	uint32_t band_return_interval;
+ 
+ 	uint32_t roam_kick_delay;
+ 
+@@ -286,6 +306,12 @@ struct sta_info {
+ 	uint64_t roam_scan_start;
+ 	uint64_t roam_scan_timeout_start;
+ 	uint64_t roam_drop_time;
++	int roam_drop_signal;
++
++	uint64_t band_return_scan;
++	uint64_t band_return_time;
++	bool band_return_counted;
++	uint8_t band_return_misses;
+ 
+ 	struct {
+ 		uint8_t status_code;
+-- 
+2.43.0
+
