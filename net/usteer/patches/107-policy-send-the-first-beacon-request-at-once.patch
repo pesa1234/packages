@@ -1,7 +1,7 @@
-From 0300c8572c1d9325d6a6a3c5ce7d0c1c83c51e06 Mon Sep 17 00:00:00 2001
+From 5e81ebeef5535fb865f054b15c75214e1c0e2beb Mon Sep 17 00:00:00 2001
 From: Andrea Pesaresi <andreapesaresi82@gmail.com>
 Date: Thu, 17 Dec 2026 23:53:31 +0100
-Subject: [PATCH 4/4] policy: send the first beacon request at once
+Subject: [PATCH 107/113] policy: send the first beacon request at once
 
 The roam state machine sent the first beacon request one roam_scan_interval
 after the signal fell below roam_scan_snr, 10 seconds by default. A
@@ -14,7 +14,7 @@ Signed-off-by: Andrea Pesaresi <andreapesaresi82@gmail.com>
  1 file changed, 3 insertions(+), 2 deletions(-)
 
 diff --git a/policy.c b/policy.c
-index bb2df30..95776d3 100644
+index 85306d3..dd81329 100644
 --- a/policy.c
 +++ b/policy.c
 @@ -473,8 +473,9 @@ usteer_roam_trigger_sm(struct usteer_local_node *ln, struct sta_info *si)
@@ -29,3 +29,6 @@ index bb2df30..95776d3 100644
  			break;
  
  		/* Check if no node was found within roam_scan_tries tries */
+-- 
+2.43.0
+

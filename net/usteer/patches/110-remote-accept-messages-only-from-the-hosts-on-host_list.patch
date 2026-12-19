@@ -1,7 +1,8 @@
-From 94f1b7459e5d234a8047c97fda309554d101c467 Mon Sep 17 00:00:00 2001
+From 884be61a1da8021f0272f17752242f228b32fcd0 Mon Sep 17 00:00:00 2001
 From: Andrea Pesaresi <andreapesaresi82@gmail.com>
 Date: Fri, 18 Dec 2026 00:02:22 +0100
-Subject: [PATCH 2/2] remote: accept messages only from the hosts on host_list
+Subject: [PATCH 110/113] remote: accept messages only from the hosts on
+ host_list
 
 The remote protocol carries no authentication: any host on the
 interfaces usteer listens on can announce nodes and stations, and so
@@ -24,10 +25,10 @@ Signed-off-by: Andrea Pesaresi <andreapesaresi82@gmail.com>
  5 files changed, 80 insertions(+), 1 deletion(-)
 
 diff --git a/openwrt/usteer/files/etc/config/usteer b/openwrt/usteer/files/etc/config/usteer
-index dc06b7c..b8761b2 100644
+index 92a98a7..ae16036 100644
 --- a/openwrt/usteer/files/etc/config/usteer
 +++ b/openwrt/usteer/files/etc/config/usteer
-@@ -173,3 +173,8 @@ config usteer
+@@ -183,3 +183,8 @@ config usteer
  
  	# List of SSIDs to enable steering on
  	#list ssid_list ''
@@ -37,7 +38,7 @@ index dc06b7c..b8761b2 100644
 +	# authentication.
 +	#list host_list ''
 diff --git a/openwrt/usteer/files/etc/init.d/usteer b/openwrt/usteer/files/etc/init.d/usteer
-index 5c99bec..bef27e7 100755
+index 52737eb..d3482d9 100755
 --- a/openwrt/usteer/files/etc/init.d/usteer
 +++ b/openwrt/usteer/files/etc/init.d/usteer
 @@ -71,6 +71,7 @@ uci_usteer() {
@@ -49,10 +50,10 @@ index 5c99bec..bef27e7 100755
  	uci_option_to_json_string_array "$cfg" event_log_types
  
 diff --git a/remote.c b/remote.c
-index bf58ea3..c4285d8 100644
+index 81cdcf9..84287fa 100644
 --- a/remote.c
 +++ b/remote.c
-@@ -341,6 +341,66 @@ interface_recv_msg(struct interface *iface, char *addr_str, void *buf, int len)
+@@ -349,6 +349,66 @@ interface_recv_msg(struct interface *iface, char *addr_str, void *buf, int len)
  		interface_add_node(host, cur);
  }
  
@@ -119,7 +120,7 @@ index bf58ea3..c4285d8 100644
  static struct interface *
  interface_find_by_ifindex(int index)
  {
-@@ -413,6 +473,10 @@ interface_recv_v4(struct uloop_fd *u, unsigned int events)
+@@ -421,6 +481,10 @@ interface_recv_v4(struct uloop_fd *u, unsigned int events)
  		}
  
  		inet_ntop(AF_INET, &sin.sin_addr, addr_str, sizeof(addr_str));
@@ -130,7 +131,7 @@ index bf58ea3..c4285d8 100644
  
  		interface_recv_msg(iface, addr_str, buf, len);
  	} while (1);
-@@ -481,6 +545,11 @@ static void interface_recv_v6(struct uloop_fd *u, unsigned int events){
+@@ -489,6 +553,11 @@ static void interface_recv_v6(struct uloop_fd *u, unsigned int events){
  			continue;
  		}
  
@@ -143,10 +144,10 @@ index bf58ea3..c4285d8 100644
  	} while (1);
  }
 diff --git a/ubus.c b/ubus.c
-index 4f457e6..589df16 100644
+index 1711230..94ed0fc 100644
 --- a/ubus.c
 +++ b/ubus.c
-@@ -190,7 +190,8 @@ struct cfg_item {
+@@ -192,7 +192,8 @@ struct cfg_item {
  	_cfg(ARRAY_CB, interfaces), \
  	_cfg(STRING_CB, node_up_script), \
  	_cfg(ARRAY_CB, event_log_types), \
@@ -157,10 +158,10 @@ index 4f457e6..589df16 100644
  enum cfg_items {
  #define _cfg(_type, _name) CFG_##_name
 diff --git a/usteer.h b/usteer.h
-index fa78bc0..a3f15a3 100644
+index 15448dd..620b447 100644
 --- a/usteer.h
 +++ b/usteer.h
-@@ -219,6 +219,7 @@ struct usteer_config {
+@@ -225,6 +225,7 @@ struct usteer_config {
  	uint32_t event_log_mask;
  
  	struct blob_attr *ssid_list;
@@ -168,7 +169,7 @@ index fa78bc0..a3f15a3 100644
  };
  
  struct usteer_bss_tm_query {
-@@ -401,6 +402,8 @@ void config_get_node_up_script(struct blob_buf *buf);
+@@ -421,6 +422,8 @@ void config_get_node_up_script(struct blob_buf *buf);
  
  void config_set_ssid_list(struct blob_attr *data);
  void config_get_ssid_list(struct blob_buf *buf);
@@ -177,3 +178,6 @@ index fa78bc0..a3f15a3 100644
  
  void config_set_aggressiveness_mac_list(struct blob_attr *data);
  void config_get_aggressiveness_mac_list(struct blob_buf *buf);
+-- 
+2.43.0
+

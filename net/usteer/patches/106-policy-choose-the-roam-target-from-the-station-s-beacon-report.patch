@@ -1,8 +1,8 @@
-From 4f2232a91aa4164c59f8050c0d229403a7aeee4b Mon Sep 17 00:00:00 2001
+From ea5999b01b43ab9234b3073578e6b0651166ba59 Mon Sep 17 00:00:00 2001
 From: Andrea Pesaresi <andreapesaresi82@gmail.com>
 Date: Thu, 17 Dec 2026 23:53:31 +0100
-Subject: [PATCH 3/4] policy: choose the roam target from the station's beacon
- report
+Subject: [PATCH 106/113] policy: choose the roam target from the station's
+ beacon report
 
 The roam state machine asks the station for a beacon report, but only
 stored it: the target was chosen from the signal the nodes hear from the
@@ -30,7 +30,7 @@ Signed-off-by: Andrea Pesaresi <andreapesaresi82@gmail.com>
  1 file changed, 143 insertions(+), 8 deletions(-)
 
 diff --git a/policy.c b/policy.c
-index 16c4363..bb2df30 100644
+index 2751fcc..85306d3 100644
 --- a/policy.c
 +++ b/policy.c
 @@ -17,6 +17,8 @@
@@ -233,3 +233,6 @@ index 16c4363..bb2df30 100644
  			usteer_roam_set_state(si, ROAM_TRIGGER_IDLE, &ev);
  		}
  		break;
+-- 
+2.43.0
+

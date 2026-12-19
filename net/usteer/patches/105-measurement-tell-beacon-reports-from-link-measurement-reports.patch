@@ -1,8 +1,8 @@
-From 70252678ad6ada908f0b897bae57f5340e3b16ab Mon Sep 17 00:00:00 2001
+From 4d96df0a271ad7d4885cfd4eb6648e42fe62f315 Mon Sep 17 00:00:00 2001
 From: Andrea Pesaresi <andreapesaresi82@gmail.com>
 Date: Thu, 17 Dec 2026 23:52:59 +0100
-Subject: [PATCH 2/4] measurement: tell beacon reports from link measurement
- reports
+Subject: [PATCH 105/113] measurement: tell beacon reports from link
+ measurement reports
 
 A station's Link Measurement Report on its node and its Beacon report on
 the same node fill the same measurement, and need not be read the same
@@ -19,10 +19,10 @@ Signed-off-by: Andrea Pesaresi <andreapesaresi82@gmail.com>
  4 files changed, 11 insertions(+), 4 deletions(-)
 
 diff --git a/local_node.c b/local_node.c
-index d90e4a5..4ee95c7 100644
+index f612fb2..a8582ba 100644
 --- a/local_node.c
 +++ b/local_node.c
-@@ -235,7 +235,7 @@ usteer_local_node_handle_beacon_report(struct usteer_local_node *ln, struct blob
+@@ -254,7 +254,7 @@ usteer_local_node_handle_beacon_report(struct usteer_local_node *ln, struct blob
  	usteer_measurement_report_add(sta, node,
  				      (uint8_t)blobmsg_get_u16(tb[BR_RCPI]),
  				      (uint8_t)blobmsg_get_u16(tb[BR_RSNI]),
@@ -31,7 +31,7 @@ index d90e4a5..4ee95c7 100644
  	return 0;
  }
  
-@@ -272,7 +272,7 @@ usteer_local_node_handle_link_measurement_report(struct usteer_local_node *ln, s
+@@ -291,7 +291,7 @@ usteer_local_node_handle_link_measurement_report(struct usteer_local_node *ln, s
  	usteer_measurement_report_add(sta, &ln->node,
  				      (uint8_t)blobmsg_get_u16(tb[LMR_RCPI]),
  				      (uint8_t)blobmsg_get_u16(tb[LMR_RSNI]),
@@ -63,10 +63,10 @@ index 333a6be..05a498e 100644
  	/* Reset timeout */
  	usteer_timeout_set(&tq, &mr->timeout, config.measurement_report_timeout);
 diff --git a/ubus.c b/ubus.c
-index d801925..4ccf715 100644
+index dd9eec4..4f457e6 100644
 --- a/ubus.c
 +++ b/ubus.c
-@@ -468,6 +468,8 @@ usteer_ubus_get_connected_clients(struct ubus_context *ctx, struct ubus_object *
+@@ -473,6 +473,8 @@ usteer_ubus_get_connected_clients(struct ubus_context *ctx, struct ubus_object *
  				blobmsg_add_u32(&b, "rsni", mr->rsni);
  				blobmsg_add_u32(&b, "rssi", usteer_measurement_get_rssi(mr));
  				blobmsg_add_u64(&b, "age", current_time - mr->timestamp);
@@ -76,10 +76,10 @@ index d801925..4ccf715 100644
  			}
  			blobmsg_close_array(&b, a);
 diff --git a/usteer.h b/usteer.h
-index a7e581f..fa78bc0 100644
+index 80d84fc..2e867e8 100644
 --- a/usteer.h
 +++ b/usteer.h
-@@ -320,6 +320,9 @@ struct usteer_measurement_report {
+@@ -322,6 +322,9 @@ struct usteer_measurement_report {
  
  	uint8_t rcpi;
  	uint8_t rsni;
@@ -89,7 +89,7 @@ index a7e581f..fa78bc0 100644
  };
  
  extern struct ubus_context *ubus_ctx;
-@@ -422,7 +425,7 @@ void usteer_measurement_report_sta_cleanup(struct sta *sta);
+@@ -425,7 +428,7 @@ void usteer_measurement_report_sta_cleanup(struct sta *sta);
  void usteer_measurement_report_del(struct usteer_measurement_report *mr);
  
  struct usteer_measurement_report *
@@ -98,3 +98,6 @@ index a7e581f..fa78bc0 100644
  
  
  int usteer_ubus_trigger_link_measurement(struct sta_info *si);
+-- 
+2.43.0
+

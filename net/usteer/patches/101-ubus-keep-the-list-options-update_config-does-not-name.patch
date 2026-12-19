@@ -1,7 +1,8 @@
-From f634364927e412ee7526d43a5eec37545a438b54 Mon Sep 17 00:00:00 2001
+From 37a301b6600e41096304a3a6b1688b0acbc77dd0 Mon Sep 17 00:00:00 2001
 From: Andrea Pesaresi <andreapesaresi82@gmail.com>
 Date: Fri, 18 Dec 2026 00:01:55 +0100
-Subject: [PATCH 1/2] ubus: keep the list options update_config does not name
+Subject: [PATCH 101/113] ubus: keep the list options update_config does not
+ name
 
 update_config, unlike set_config, does not start from the defaults, and
 leaves the numeric and boolean options it does not name alone. It cleared
@@ -15,7 +16,7 @@ Signed-off-by: Andrea Pesaresi <andreapesaresi82@gmail.com>
  1 file changed, 5 insertions(+)
 
 diff --git a/ubus.c b/ubus.c
-index 4ccf715..4f457e6 100644
+index dca6f9a..b9db7df 100644
 --- a/ubus.c
 +++ b/ubus.c
 @@ -280,6 +280,11 @@ usteer_ubus_set_config(struct ubus_context *ctx, struct ubus_object *obj,
@@ -30,3 +31,6 @@ index 4ccf715..4f457e6 100644
  			config_data[i].ptr.CB.set(tb[i]);
  			break;
  		}
+-- 
+2.43.0
+

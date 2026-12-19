@@ -1,7 +1,8 @@
-From 3174b76e96dfc637d3021c917cc7d5d539782ca5 Mon Sep 17 00:00:00 2001
+From 3d9402a19085d52efcab802c91ed1bab5c1b76d8 Mon Sep 17 00:00:00 2001
 From: Andrea Pesaresi <andreapesaresi82@gmail.com>
 Date: Thu, 17 Dec 2026 23:44:17 +0100
-Subject: [PATCH 1/4] ubus: ask for beacon reports on the channels of the nodes
+Subject: [PATCH 104/113] ubus: ask for beacon reports on the channels of the
+ nodes
 
 The beacon request named operating class 1 or 12, alternately, on
 channel 0. A station reads both through the table of the country in the
@@ -25,10 +26,10 @@ Signed-off-by: Andrea Pesaresi <andreapesaresi82@gmail.com>
  2 files changed, 108 insertions(+), 4 deletions(-)
 
 diff --git a/ubus.c b/ubus.c
-index dca6f9a..d801925 100644
+index b9db7df..dd9eec4 100644
 --- a/ubus.c
 +++ b/ubus.c
-@@ -756,24 +756,129 @@ int usteer_ubus_trigger_link_measurement(struct sta_info *si)
+@@ -761,24 +761,129 @@ int usteer_ubus_trigger_link_measurement(struct sta_info *si)
  	return ubus_invoke(ubus_ctx, ln->obj_id, "link_measurement_req", b.head, NULL, 0, 100);
  }
  
@@ -162,10 +163,10 @@ index dca6f9a..d801925 100644
  }
  
 diff --git a/usteer.h b/usteer.h
-index 407d02d..a7e581f 100644
+index eb5dd9f..80d84fc 100644
 --- a/usteer.h
 +++ b/usteer.h
-@@ -289,7 +289,6 @@ struct sta_info {
+@@ -291,7 +291,6 @@ struct sta_info {
  
  	uint32_t below_min_snr;
  
@@ -173,3 +174,6 @@ index 407d02d..a7e581f 100644
  	uint8_t connected : 2;
  };
  
+-- 
+2.43.0
+

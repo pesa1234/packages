@@ -1,0 +1,108 @@
+From 262e5e00ad84951330f0fc93f4663e0f0d47bac2 Mon Sep 17 00:00:00 2001
+From: Andrea Pesaresi <andreapesaresi82@gmail.com>
+Date: Sat, 19 Dec 2026 17:12:58 +0100
+Subject: [PATCH 103/113] policy: leave alone a station that has since
+ connected to another node
+
+A station that roams to another host with FT leaves its entry in hostapd
+on the host it left: nothing tells that host, and the entry stays until
+ap_max_inactivity runs out, here five minutes and 19 seconds after the
+station had gone. Until then usteer on that host takes it for a
+connected station with the signal of its last frame, a weak one as a
+rule, since it was walking away. One got 40 Beacon requests in five
+minutes from the host it had left, and a BSS transition request a second
+after it had gone.
+
+A station connected to this node, which another node has connected since
+a later time, has moved there. It gets no Beacon, BSS transition or Link
+Measurement request here, neither from the roaming state machine nor
+from band steering. When it comes back, hostapd sets it up anew and its
+connection here is the later one again, though the other host may still
+list it.
+
+This goes by the time a station connected to a remote node, which only a
+host with the previous commit reports: a station connected to a host
+without it is never taken to have moved.
+
+Signed-off-by: Andrea Pesaresi <andreapesaresi82@gmail.com>
+---
+ local_node.c |  2 +-
+ policy.c     |  4 ++++
+ sta.c        | 20 ++++++++++++++++++++
+ usteer.h     |  1 +
+ 4 files changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/local_node.c b/local_node.c
+index a46a200..f612fb2 100644
+--- a/local_node.c
++++ b/local_node.c
+@@ -713,7 +713,7 @@ usteer_local_node_request_link_measurement(struct usteer_local_node *ln)
+ 		return;
+ 
+ 	list_for_each_entry(si, &node->sta_info, node_list) {
+-		if (si->connected != STA_CONNECTED)
++		if (si->connected != STA_CONNECTED || usteer_sta_info_moved(si))
+ 			continue;
+ 
+ 		usteer_ubus_trigger_link_measurement(si);
+diff --git a/policy.c b/policy.c
+index 16c4363..2751fcc 100644
+--- a/policy.c
++++ b/policy.c
+@@ -414,6 +414,10 @@ bool usteer_policy_can_perform_roam(struct sta_info *si)
+ 	if (si->connected != STA_CONNECTED)
+ 		return false;
+ 
++	/* Skip a station that has since connected to another node */
++	if (usteer_sta_info_moved(si))
++		return false;
++
+ 	/* Only trigger for STA with active roaming */
+ 	if (!si->sta->aggressiveness)
+ 		return false;
+diff --git a/sta.c b/sta.c
+index 059e987..fc1370a 100644
+--- a/sta.c
++++ b/sta.c
+@@ -172,6 +172,26 @@ usteer_sta_get(const uint8_t *addr, bool create)
+ 	return sta;
+ }
+ 
++/* Whether a station connected to this node has since connected to another
++ * one. A station that roams to another host leaves its entry in hostapd on
++ * the host it left, until ap_max_inactivity runs out: there it stays a
++ * connected station, with the signal of its last frame. */
++bool usteer_sta_info_moved(struct sta_info *si)
++{
++	struct sta_info *other;
++
++	if (si->connected != STA_CONNECTED || !si->connected_since)
++		return false;
++
++	list_for_each_entry(other, &si->sta->nodes, list) {
++		if (other != si && other->connected == STA_CONNECTED &&
++		    other->connected_since > si->connected_since)
++			return true;
++	}
++
++	return false;
++}
++
+ void usteer_sta_disconnected(struct sta_info *si)
+ {
+ 	si->connected = STA_NOT_CONNECTED;
+diff --git a/usteer.h b/usteer.h
+index 6545032..eb5dd9f 100644
+--- a/usteer.h
++++ b/usteer.h
+@@ -377,6 +377,7 @@ bool usteer_sta_supports_beacon_measurement_mode(struct sta_info *si, enum ustee
+ bool usteer_sta_supports_link_measurement(struct sta_info *si);
+ 
+ void usteer_sta_disconnected(struct sta_info *si);
++bool usteer_sta_info_moved(struct sta_info *si);
+ void usteer_sta_info_update_timeout(struct sta_info *si, int timeout);
+ void usteer_sta_info_update(struct sta_info *si, int signal, bool avg);
+ 
+-- 
+2.43.0
+

@@ -1,12 +1,12 @@
-From a877b684c17be592738327fb0ff1645c4b898cd6 Mon Sep 17 00:00:00 2001
+From 263aa589d77b40666cb9cc1988cbf7e9511a3130 Mon Sep 17 00:00:00 2001
 From: Andrea Pesaresi <andreapesaresi82@gmail.com>
-Date: Sat, 19 Dec 2026 12:32:56 +0100
-Subject: [PATCH 111/112] policy: stop asking a station that turned
+Date: Sat, 19 Dec 2026 17:25:05 +0100
+Subject: [PATCH 112/113] policy: stop asking a station that turned
  roam_reject_limit requests down
 
 steer_reject_timeout only spaces out the BSS transition requests of the
 roaming state machine to a station that turns them down. One on 5 GHz at
--80 dBm, heard at -70 dBm by the 2.4 GHz of its own host, turned down 30
+-80 dBm, heard at -70 dBm by the 2.4 GHz of its own host, turned down 28
 requests for the 2.4 GHz within an hour, one every one to four minutes,
 and stayed where it was.
 
@@ -22,31 +22,31 @@ Signed-off-by: Andrea Pesaresi <andreapesaresi82@gmail.com>
  main.c                                 |  1 +
  openwrt/usteer/files/etc/config/usteer |  6 ++++
  openwrt/usteer/files/etc/init.d/usteer |  1 +
- policy.c                               | 45 ++++++++++++++++++++++++++
+ policy.c                               | 40 ++++++++++++++++++++++++++
  sta.c                                  |  1 +
  ubus.c                                 |  1 +
- usteer.h                               |  5 +++
- 7 files changed, 60 insertions(+)
+ usteer.h                               |  6 ++++
+ 7 files changed, 56 insertions(+)
 
 diff --git a/main.c b/main.c
-index be4cd03..9a4d34a 100644
+index 9b82e0f..cc02674 100644
 --- a/main.c
 +++ b/main.c
-@@ -121,6 +121,7 @@ void usteer_init_defaults(void)
+@@ -119,6 +119,7 @@ void usteer_init_defaults(void)
+ 	config.roam_drop_interval = 5 * 1000;
  	config.band_return_snr = 0;
  	config.band_return_interval = 60 * 1000;
- 	config.roam_moved_inactive = 0;
 +	config.roam_reject_limit = 0;
  
  	config.min_snr_kick_delay = 5 * 1000;
  
 diff --git a/openwrt/usteer/files/etc/config/usteer b/openwrt/usteer/files/etc/config/usteer
-index 1f2de0a..8921214 100644
+index f6ce4ac..1dcd1ab 100644
 --- a/openwrt/usteer/files/etc/config/usteer
 +++ b/openwrt/usteer/files/etc/config/usteer
-@@ -151,6 +151,12 @@ config usteer
- 	# (0 disables)
- 	#option roam_moved_inactive 0
+@@ -130,6 +130,12 @@ config usteer
+ 	# band_return_snr, and so between two such transition requests
+ 	#option band_return_interval 60000
  
 +	# A client that turns down, or leaves unanswered, this many BSS transition
 +	# requests of the roaming state machine in a row gets no more of them, nor
@@ -58,22 +58,22 @@ index 1f2de0a..8921214 100644
  	#option roam_kick_delay 10000
  
 diff --git a/openwrt/usteer/files/etc/init.d/usteer b/openwrt/usteer/files/etc/init.d/usteer
-index 466e253..5a8399d 100755
+index f7220ea..404cc32 100755
 --- a/openwrt/usteer/files/etc/init.d/usteer
 +++ b/openwrt/usteer/files/etc/init.d/usteer
-@@ -89,6 +89,7 @@ uci_usteer() {
+@@ -88,6 +88,7 @@ uci_usteer() {
  		roam_scan_snr roam_scan_interval roam_trigger_snr roam_trigger_interval \
- 		roam_drop_threshold roam_drop_interval roam_drop_repeat_snr \
- 		band_return_snr band_return_interval roam_moved_inactive \
+ 		roam_drop_threshold roam_drop_interval \
+ 		band_return_snr band_return_interval \
 +		roam_reject_limit \
  		link_measurement_interval \
  		band_steering_interval band_steering_min_snr band_steering_signal_threshold \
  		load_kick_threshold load_kick_delay load_kick_min_clients \
 diff --git a/policy.c b/policy.c
-index 8d7be02..31cff46 100644
+index 64a7769..7532748 100644
 --- a/policy.c
 +++ b/policy.c
-@@ -540,6 +540,8 @@ usteer_roam_trigger_sm(struct usteer_local_node *ln, struct sta_info *si)
+@@ -520,6 +520,8 @@ usteer_roam_trigger_sm(struct usteer_local_node *ln, struct sta_info *si)
  		if (!si->roam_transition_start)
  			si->roam_transition_start = current_time;
  		si->roam_transition_request_validity_end = current_time + 10000;
@@ -82,8 +82,8 @@ index 8d7be02..31cff46 100644
  		validity_period = 10000 / usteer_local_node_get_beacon_interval(ln); /* ~ 10 seconds */
  		if (si->sta->aggressiveness >= 2) {
  			if (!si->kick_time)
-@@ -887,6 +889,39 @@ usteer_roam_moved_to(struct sta_info *si)
- 	return NULL;
+@@ -778,6 +780,39 @@ usteer_local_node_band_return(struct usteer_local_node *ln, struct sta_info *si)
+ 	usteer_ubus_trigger_client_scan(si);
  }
  
 +/* Whether a station turned down, or left unanswered, roam_reject_limit BSS
@@ -91,7 +91,7 @@ index 8d7be02..31cff46 100644
 + * connection. Each request counts once its answer is in or its validity is
 + * over; one it accepts starts the count anew. steer_reject_timeout only
 + * spaces the requests out: one station on 5 GHz at -80 dBm, heard at -70 on
-+ * 2.4 GHz, turned down 30 requests for the 2.4 GHz within an hour and
++ * 2.4 GHz, turned down 31 requests for the 2.4 GHz within nine hours and
 + * stayed. */
 +static bool
 +usteer_roam_rejected_enough(struct sta_info *si)
@@ -119,29 +119,10 @@ index 8d7be02..31cff46 100644
 +	return si->roam_rejects >= config.roam_reject_limit;
 +}
 +
- static uint32_t
- usteer_roam_hash(uint32_t hash, uint64_t val)
+ static void
+ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
  {
-@@ -926,6 +961,7 @@ usteer_roam_log(struct sta_info *si, int min_signal)
- 	hash = usteer_roam_hash(hash, si->bss_transition_response.timestamp);
- 	hash = usteer_roam_hash(hash, si->band_return_scan);
- 	hash = usteer_roam_hash(hash, si->band_return_time);
-+	hash = usteer_roam_hash(hash, si->roam_rejects);
- 
- 	list_for_each_entry(other, &si->sta->nodes, list) {
- 		if (other == si)
-@@ -971,6 +1007,10 @@ usteer_roam_log(struct sta_info *si, int min_signal)
- 				si->bss_transition_response.status_code,
- 				(unsigned long long) (current_time - si->bss_transition_response.timestamp));
- 
-+	if (si->roam_rejects)
-+		len += snprintf(buf + len, sizeof(buf) - len,
-+				"; turned down %u in a row", si->roam_rejects);
-+
- 	if (si->band_return_scan && si->band_return_scan >= si->connected_since)
- 		len += snprintf(buf + len, sizeof(buf) - len,
- 				"; band scan %llu ms ago",
-@@ -1052,6 +1092,11 @@ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
+@@ -807,6 +842,11 @@ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
  			continue;
  		}
  
@@ -154,42 +135,43 @@ index 8d7be02..31cff46 100644
  		 * If the state machine kicked a client, other clients should wait
  		 * until the next turn
 diff --git a/sta.c b/sta.c
-index b70ce6c..b4f23f6 100644
+index 456ffb8..206abf1 100644
 --- a/sta.c
 +++ b/sta.c
-@@ -272,6 +272,7 @@ void usteer_sta_disconnected(struct sta_info *si)
+@@ -200,6 +200,7 @@ void usteer_sta_disconnected(struct sta_info *si)
  	si->kick_time = 0;
  	si->connected_since = 0;
  	si->band_return_misses = 0;
 +	si->roam_rejects = 0;
- 	si->inactive_time = 0;
- 	si->last_heard = 0;
- 	si->roam_moved = false;
+ 	usteer_sta_info_update_timeout(si, config.local_sta_timeout);
+ }
+ 
 diff --git a/ubus.c b/ubus.c
-index 69d003e..e828fba 100644
+index 4771dc6..4736c76 100644
 --- a/ubus.c
 +++ b/ubus.c
-@@ -183,6 +183,7 @@ struct cfg_item {
+@@ -180,6 +180,7 @@ struct cfg_item {
+ 	_cfg(U32, roam_drop_interval), \
  	_cfg(I32, band_return_snr), \
  	_cfg(U32, band_return_interval), \
- 	_cfg(U32, roam_moved_inactive), \
 +	_cfg(U32, roam_reject_limit), \
  	_cfg(U32, roam_kick_delay), \
  	_cfg(U32, signal_diff_threshold), \
  	_cfg(U32, initial_connect_delay), \
 diff --git a/usteer.h b/usteer.h
-index 710c6df..4f99628 100644
+index 0a99c6b..4fb6b2e 100644
 --- a/usteer.h
 +++ b/usteer.h
-@@ -227,6 +227,7 @@ struct usteer_config {
+@@ -212,6 +212,8 @@ struct usteer_config {
+ 	int32_t band_return_snr;
  	uint32_t band_return_interval;
  
- 	uint32_t roam_moved_inactive;
 +	uint32_t roam_reject_limit;
- 
++
  	uint32_t roam_kick_delay;
  
-@@ -327,6 +328,10 @@ struct sta_info {
+ 	uint32_t band_steering_interval;
+@@ -301,6 +303,10 @@ struct sta_info {
  	bool band_return_counted;
  	uint8_t band_return_misses;
  

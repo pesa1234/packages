@@ -1,0 +1,122 @@
+From 11ff177622012b3866c0e0de0ae0e2e1826efe94 Mon Sep 17 00:00:00 2001
+From: Andrea Pesaresi <andreapesaresi82@gmail.com>
+Date: Sat, 19 Dec 2026 17:12:34 +0100
+Subject: [PATCH 102/113] remote: tell the other hosts how long a station has
+ been connected
+
+A host learns from the others which stations are connected to them, but
+not since when. When two hosts list the same station as connected, it
+cannot tell which connection is the current one, and that lasts minutes
+every time a station roams between hosts with FT: the host it left gets
+no word of it, and hostapd there keeps the station until
+ap_max_inactivity runs out, 300 seconds by default.
+
+Send how long a connected station has been connected, as nl80211 gives
+it, in a new optional attribute of the station, and keep in
+connected_since the time it connected to a remote node, as for a local
+one. It is sent as a duration because the hosts do not share a clock. A
+host that does not know the attribute skips it, and a station of a host
+that does not send it has no such time.
+
+Signed-off-by: Andrea Pesaresi <andreapesaresi82@gmail.com>
+---
+ parse.c  |  6 ++++++
+ remote.c | 14 ++++++++++++++
+ remote.h |  4 ++++
+ usteer.h |  2 ++
+ 4 files changed, 26 insertions(+)
+
+diff --git a/parse.c b/parse.c
+index 1ad04a4..a406ab7 100644
+--- a/parse.c
++++ b/parse.c
+@@ -171,6 +171,7 @@ bool parse_apmsg_sta(struct apmsg_sta *msg, struct blob_attr *data)
+ 		[APMSG_STA_TIMEOUT] = { .type = BLOB_ATTR_INT32 },
+ 		[APMSG_STA_CONNECTED] = { .type = BLOB_ATTR_INT8 },
+ 		[APMSG_STA_LAST_CONNECTED] = { .type = BLOB_ATTR_INT32 },
++		[APMSG_STA_CONNECTED_TIME] = { .type = BLOB_ATTR_INT32 },
+ 	};
+ 	struct blob_attr *tb[__APMSG_STA_MAX];
+ 
+@@ -194,6 +195,11 @@ bool parse_apmsg_sta(struct apmsg_sta *msg, struct blob_attr *data)
+ 	msg->timeout = blob_get_int32(tb[APMSG_STA_TIMEOUT]);
+ 	msg->connected = blob_get_int8(tb[APMSG_STA_CONNECTED]);
+ 	msg->last_connected = blob_get_int32(tb[APMSG_STA_LAST_CONNECTED]);
++	msg->connected_time = -1;
++	if (tb[APMSG_STA_CONNECTED_TIME])
++		msg->connected_time = blob_get_int32(tb[APMSG_STA_CONNECTED_TIME]);
++	if (msg->connected_time < 0)
++		msg->connected_time = -1;
+ 
+ 	return true;
+ }
+diff --git a/remote.c b/remote.c
+index bf58ea3..81cdcf9 100644
+--- a/remote.c
++++ b/remote.c
+@@ -185,6 +185,14 @@ interface_add_station(struct usteer_remote_node *node, struct blob_attr *data)
+ 	si->seen = current_time - msg.seen;
+ 	si->last_connected = current_time - msg.last_connected;
+ 
++	/* When the station connected there, on the clock of this host: 0 if
++	 * the other host does not tell, the lowest time for a connection
++	 * older than this clock. */
++	si->connected_since = 0;
++	if (si->connected == STA_CONNECTED && msg.connected_time >= 0)
++		si->connected_since = current_time > (uint64_t) msg.connected_time ?
++				      current_time - msg.connected_time : 1;
++
+ 	/* Check if client roamed to this foreign node */
+ 	if ((connect_change || create) && si->connected == STA_CONNECTED) {
+ 		for_each_local_node(local_node) {
+@@ -556,6 +564,12 @@ static void usteer_send_sta_info(struct sta_info *sta)
+ 	blob_put_int32(&buf, APMSG_STA_SEEN, seen);
+ 	blob_put_int32(&buf, APMSG_STA_LAST_CONNECTED, last_connected);
+ 	blob_put_int32(&buf, APMSG_STA_TIMEOUT, config.local_sta_timeout - seen);
++	if (sta->connected == STA_CONNECTED && sta->connected_since) {
++		uint64_t connected_time = current_time - sta->connected_since;
++
++		blob_put_int32(&buf, APMSG_STA_CONNECTED_TIME,
++			       connected_time < INT32_MAX ? connected_time : INT32_MAX);
++	}
+ 	blob_nest_end(&buf, c);
+ }
+ 
+diff --git a/remote.h b/remote.h
+index a1486e7..7c73d1f 100644
+--- a/remote.h
++++ b/remote.h
+@@ -77,6 +77,9 @@ enum {
+ 	APMSG_STA_SEEN,
+ 	APMSG_STA_CONNECTED,
+ 	APMSG_STA_LAST_CONNECTED,
++	/* How long the station has been connected, in ms. Optional: a host
++	 * that does not know it skips it. */
++	APMSG_STA_CONNECTED_TIME,
+ 	__APMSG_STA_MAX
+ };
+ 
+@@ -88,6 +91,7 @@ struct apmsg_sta {
+ 	int timeout;
+ 	int seen;
+ 	int last_connected;
++	int connected_time; /* -1 if not sent */
+ };
+ 
+ bool parse_apmsg(struct apmsg *msg, struct blob_attr *data);
+diff --git a/usteer.h b/usteer.h
+index 407d02d..6545032 100644
+--- a/usteer.h
++++ b/usteer.h
+@@ -255,6 +255,8 @@ struct sta_info {
+ 	uint64_t created;
+ 	uint64_t seen;
+ 
++	/* When the station connected, 0 if unknown: to a local node as
++	 * nl80211 gives it, to a remote one as its host reports it */
+ 	uint64_t connected_since;
+ 	uint64_t last_connected;
+ 
+-- 
+2.43.0
+
