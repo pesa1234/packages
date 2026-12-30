@@ -8,7 +8,7 @@ SUPPORTED="1:2100 3:1800 5:850 7:2600 8:900 20:800 28:700"
 
 # One command at a time: both LuCI pages may want the port at the same moment
 at() {
-	flock /var/lock/modemband.lock sms_tool -d "$DEVICE" at "$1"
+	flock /var/lock/kuwfi-modem.lock sms_tool -d "$DEVICE" at "$1"
 }
 
 # Read the 2G/3G mask into GW and the LTE mask into LTE, both like 0xd3
