@@ -332,6 +332,10 @@ proto_openvpn_renew() {
 
 proto_openvpn_teardown() {
 	local iface="$1"
+
+	proto_init_update "*" 0
+	proto_send_update "$iface"
+
 	rm -f \
 		"/var/run/openvpn.$iface.conf" \
 		"/var/run/openvpn.$iface.pass" \

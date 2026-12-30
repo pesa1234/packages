@@ -584,9 +584,7 @@ function proto_renew(proto) {
 function proto_teardown(proto) {
 	let iface = proto.iface;
 
-	// Allow OpenVPN's down script to process
-
-	sleep(700);
+	proto.update_link(false);
 
 	// best-effort cleanup
 	fs.unlink(sprintf(OPENVPN_PASS, iface));
@@ -595,14 +593,7 @@ function proto_teardown(proto) {
 	fs.unlink(sprintf(OPENVPN_PID, iface));
 	fs.unlink(sprintf(OPENVPN_CONF, iface));
 
-	let link_data = {
-		ifname: iface
-	};
-
 	proto.kill_command();
-
-	// remove the link
-	proto.update_link(true, link_data);
 }
 
 netifd.add_proto({
