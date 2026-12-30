@@ -586,13 +586,6 @@ add_openvpn_ipv6_routes() {
 
 	route_noexec_enabled || return 1
 
-	if [ -n "$ifconfig_ipv6_remote" ]; then
-		if default_route_enabled; then
-			proto_add_ipv6_route "::" 0 "$ifconfig_ipv6_remote"
-			added=0
-		fi
-	fi
-
 	i=0
 	while :; do
 		i=$((i+1))
