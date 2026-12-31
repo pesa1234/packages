@@ -297,21 +297,37 @@ function is_true(v) {
 	return v === true || v === '1' || v === 1 || v === 'true';
 }
 
-function is_hotplug_hook_param(name) {
-	return index([
-		'up',
-		'down',
-		'route_up',
-		'route_pre_down',
-		'ipchange',
-		'learn_address',
-		'client_connect',
-		'client_crresponse',
-		'client_disconnect',
-		'auth_user_pass_verify',
-		'tls_crypt_v2_verify',
-		'tls_verify'
-	], name) >= 0;
+function get_script_security(cfg) {
+	let level = cfg.script_security;
+	return (level == null || level === '') ? 2 : level;
+}
+
+// Hooks that proto_setup() hands to the hotplug script. The conditions must
+// match the ones there: a hook skipped here and not set there is lost.
+function is_hotplug_hook_param(name, cfg) {
+	if (get_script_security(cfg) < 2)
+		return false;
+
+	switch (name) {
+	case 'up':
+	case 'down':
+	case 'route_up':
+	case 'route_pre_down':
+	case 'tls_crypt_v2_verify':
+		return true;
+	case 'learn_address':
+	case 'client_connect':
+	case 'client_crresponse':
+	case 'client_disconnect':
+	case 'auth_user_pass_verify':
+		return cfg.mode === 'server';
+	case 'ipchange':
+		return !!(cfg.client || cfg.tls_client);
+	case 'tls_verify':
+		return !!(cfg.tls_client || cfg.tls_server);
+	}
+
+	return false;
 }
 
 function add_param(params, key, value) {
@@ -353,7 +369,7 @@ function build_exec_params(cfg) {
 
 	for (let k in OPENVPN_FILE_PARAMS) {
 		if (k?.deprecated && !allow_deprecated) continue;
-		if (is_hotplug_hook_param(k.name)) continue;
+		if (is_hotplug_hook_param(k.name, cfg)) continue;
 		let val = cfg[k.name];
 		if (val && type(val) == 'string') {
 			if (fs.access(val, fs.F_OK))
@@ -404,10 +420,6 @@ function pid_from_file(path) {
 	f.close();
 	if (!data) return null;
 	return data;
-}
-
-function shell_quote(value) {
-	return "'" + replace(`${value}`, "'", "'\\''") + "'";
 }
 
 function proto_setup(proto) {
@@ -470,9 +482,7 @@ function proto_setup(proto) {
 		}
 	}
 
-	let script_security = cfg.script_security;
-	if (script_security == null || script_security === '')
-		script_security = 2;
+	let script_security = get_script_security(cfg);
 
 	// hotplug handler scripts
 	if (script_security >= 2) {
@@ -574,9 +584,6 @@ function proto_renew(proto) {
 function proto_teardown(proto) {
 	let iface = proto.iface;
 
-	// netifd finishes the teardown before it sets the interface up again,
-	// so no newer OpenVPN process can own the saved peer routes yet.
-	system(sprintf('/usr/libexec/openvpn-hotplug cleanup %s 1', shell_quote(iface)));
 	proto.update_link(false);
 
 	// best-effort cleanup

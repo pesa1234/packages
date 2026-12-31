@@ -89,12 +89,24 @@ option_builder() {
 	done
 }
 
+# Hooks that proto_openvpn_setup() hands to the hotplug script. The conditions
+# must match the ones there: a hook skipped here and not set there is lost.
 openvpn_is_hotplug_hook_option() {
+	[ "$script_security" -ge '2' ] || return 1
+
 	case "$1" in
-		up|down|route_up|route_pre_down|ipchange|learn_address|client_connect|\
-		client_crresponse|client_disconnect|auth_user_pass_verify|\
-		tls_crypt_v2_verify|tls_verify)
+		up|down|route_up|route_pre_down|tls_crypt_v2_verify)
 			return 0
+		;;
+		learn_address|client_connect|client_crresponse|client_disconnect|\
+		auth_user_pass_verify)
+			[ "$mode" = 'server' ] && return 0
+		;;
+		ipchange)
+			[ "$client" = 1 ] || [ "$tls_client" = 1 ] && return 0
+		;;
+		tls_verify)
+			[ "$tls_client" = 1 ] || [ "$tls_server" = 1 ] && return 0
 		;;
 	esac
 
@@ -142,6 +154,7 @@ proto_openvpn_setup() {
 	local config="$1"
 	local conf_file="/var/run/openvpn.$config.conf"
 	local exec_params cd_dir
+	local script_security mode client tls_client tls_server
 
 	exec_params=
 
@@ -172,6 +185,11 @@ proto_openvpn_setup() {
 
 	json_get_var ALLOW_DEPRECATED allow_deprecated
 	[ -z "$ALLOW_DEPRECATED" ] && ALLOW_DEPRECATED=0
+
+	json_get_vars script_security mode client tls_client tls_server
+	# Match the pre-netifd init script: default to the minimum level
+	# required for external up/down/route hooks.
+	[ -z "$script_security" ] && script_security=2
 
 	# Build exec params from configured options we get from ubus values stored during init_config
 	option_builder build OPENVPN_BOOLS bool
@@ -211,12 +229,6 @@ proto_openvpn_setup() {
 	# Testing option
 	# ${tls_exit:+--tls-exit} \
 
-	# Check 'script_security' option
-	json_get_var script_security script_security
-	# Match the pre-netifd init script: default to the minimum level
-	# required for external up/down/route hooks.
-	[ -z "$script_security" ] && script_security=2
-
 	# Add default hotplug handling if 'script_security' allows user scripts.
 	# OpenVPN requires script-security >= 2 for up/down/route hooks; requiring 3
 	# prevents netifd from bringing the tunnel interface up for common client
@@ -224,8 +236,7 @@ proto_openvpn_setup() {
 	if [ "$script_security" -ge '2' ]; then
 		local ipv6
 		local up down route_up route_pre_down
-		local client tls_client tls_server
-		local tls_crypt_v2_verify mode learn_address client_connect
+		local tls_crypt_v2_verify learn_address client_connect
 		local client_crresponse client_disconnect auth_user_pass_verify
 		local defaultroute route_noexec
 
@@ -236,7 +247,7 @@ proto_openvpn_setup() {
 		append exec_params "--script-security $script_security"
 
 		json_get_vars up down route_up route_pre_down
-		json_get_vars tls_crypt_v2_verify mode learn_address client_connect
+		json_get_vars tls_crypt_v2_verify learn_address client_connect
 		json_get_vars client_crresponse client_disconnect auth_user_pass_verify
 
 		json_get_vars ipv6 defaultroute route_noexec
@@ -286,7 +297,6 @@ proto_openvpn_setup() {
 			}
 		}
 
-		json_get_vars client tls_client tls_server
 		if [ "$client" = 1 ] || [ "$tls_client" = 1 ]; then
 			append exec_params "--ipchange '/usr/libexec/openvpn-hotplug'"
 			json_get_var ipchange ipchange
@@ -323,9 +333,6 @@ proto_openvpn_renew() {
 proto_openvpn_teardown() {
 	local iface="$1"
 
-	# netifd finishes the teardown before it sets the interface up again, so
-	# no newer OpenVPN process can own the saved peer routes yet.
-	/usr/libexec/openvpn-hotplug cleanup "$iface" 1
 	proto_init_update "*" 0
 	proto_send_update "$iface"
 
